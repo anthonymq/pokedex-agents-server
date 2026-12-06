@@ -8,7 +8,7 @@ process.env.POKEDEX_STATE = fs.mkdtempSync(path.join(os.tmpdir(), "pokedex-serve
 process.env.POKEDEX_NO_CLIPBOARD = "1";
 const { startServer } = await import("../src/server.js");
 const { setShared, shared } = await import("../src/store.js");
-const { GAME, CAUGHT, PARTNERS } = await import("../src/game.js");
+const { GAME, CAUGHT, PARTNERS, BALLS, WILD_MAX } = await import("../src/game.js");
 
 let server, base;
 beforeAll(() => {
@@ -59,6 +59,73 @@ test("changes go through named actions and land in the saved game", async () => 
   expect(shared(CAUGHT)).toContain(4);
   expect((await call("release", 4)).ok).toBe(true);
   expect(shared(CAUGHT) ?? []).not.toContain(4);
+});
+
+test("spawnWild is refused without debug mode and leaves the save unchanged", async () => {
+  const debug = process.env.POKEDEX_DEBUG;
+  delete process.env.POKEDEX_DEBUG;
+  const before = saveFile();
+  try {
+    expect(await call("spawnWild", 25)).toEqual({ ok: false, error: "spawnWild is a debug action: start the server with POKEDEX_DEBUG=1" });
+    expect(saveFile()).toBe(before);
+  } finally {
+    if (debug !== undefined) process.env.POKEDEX_DEBUG = debug;
+  }
+});
+
+test("debug spawnWild saves a normal encounter first and counts it as seen", async () => {
+  const debug = process.env.POKEDEX_DEBUG;
+  process.env.POKEDEX_DEBUG = "1";
+  setShared(GAME, { wild: [] });
+  try {
+    expect(await call("spawnWild", 25)).toEqual({ ok: true, value: 25 });
+    const state = await (await fetch(`${base}/state`)).json();
+    const g = state.shared[GAME];
+    expect(g.wild[0]).toEqual({ id: 25, at: expect.any(Number), balls: BALLS, weak: 0, project: null });
+    expect(g.encounter).toEqual(g.wild[0]);
+    expect(g.encounters.seen).toBe(1);
+    expect(g.stats.days[dayKey(new Date())].seen).toBe(1);
+    expect(JSON.parse(saveFile())[GAME].wild[0]).toEqual(g.wild[0]);
+  } finally {
+    if (debug === undefined) delete process.env.POKEDEX_DEBUG;
+    else process.env.POKEDEX_DEBUG = debug;
+  }
+});
+
+test("debug spawnWild evicts the oldest non-staying encounter from a full queue", async () => {
+  const debug = process.env.POKEDEX_DEBUG;
+  process.env.POKEDEX_DEBUG = "1";
+  const at = Date.now();
+  const wild = [
+    { id: 144, at: at - 100, staying: true },
+    { id: 4, at: at - 20 }, { id: 7, at: at - 50 }, { id: 10, at: at - 10 }, { id: 13, at },
+  ].map((e) => ({ balls: BALLS, weak: 0, project: null, ...e }));
+  setShared(GAME, { wild });
+  try {
+    expect((await call("spawnWild", 150)).ok).toBe(true);
+    const g = JSON.parse(saveFile())[GAME];
+    expect(g.wild.map((e) => e.id)).toEqual([150, 144, 4, 10, 13]);
+    expect(g.wild).toHaveLength(WILD_MAX);
+    expect(g.wild[0].staying).toBeUndefined();
+    expect(g.wild[1].staying).toBe(true);
+    expect(g.encounters).toEqual({ seen: 1, caught: 0, fled: 1 });
+  } finally {
+    if (debug === undefined) delete process.env.POKEDEX_DEBUG;
+    else process.env.POKEDEX_DEBUG = debug;
+  }
+});
+
+test("debug spawnWild rejects an invalid Kanto number without changing the save", async () => {
+  const debug = process.env.POKEDEX_DEBUG;
+  process.env.POKEDEX_DEBUG = "1";
+  const before = saveFile();
+  try {
+    expect(await call("spawnWild", 152)).toEqual({ ok: false, error: "152 is not a Kanto number (1 to 151)" });
+    expect(saveFile()).toBe(before);
+  } finally {
+    if (debug === undefined) delete process.env.POKEDEX_DEBUG;
+    else process.env.POKEDEX_DEBUG = debug;
+  }
 });
 
 test("project names are hashed in the save and kept readable only on this machine", async () => {

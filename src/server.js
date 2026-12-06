@@ -12,7 +12,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { STATE_DIR, writeJson, locked, shared, setShared, sharedFile, allShared, notes, asCaller } from "./store.js";
-import { game, throwBall, runAway, useItem, recordCatches, finishTask, finishSubTask, unblocked, migrateProject, checkBadges, migrateSave, digest, setOption, defaultPartner, chooseStarter, setParty, setLead, claimGift, result, markSeen, rerollQuest, quests, liveStreak, liveWeek, gymView, GAME, CAUGHT, PARTNERS, PROJECTS, SAVE_VERSION, RULES_VERSION } from "./game.js";
+import { game, throwBall, runAway, spawnWild, useItem, recordCatches, finishTask, finishSubTask, unblocked, migrateProject, checkBadges, migrateSave, digest, setOption, defaultPartner, chooseStarter, setParty, setLead, claimGift, result, markSeen, rerollQuest, quests, liveStreak, liveWeek, gymView, GAME, CAUGHT, PARTNERS, PROJECTS, SAVE_VERSION, RULES_VERSION } from "./game.js";
 import { mergeSaves } from "./merge.js";
 import { projectId as pid, hashOnly, hashSave } from "./keys.js";
 import { shareText, intentUrl, renderCard, spriteDir, copyImage } from "./share.js";
@@ -88,6 +88,11 @@ const ACTIONS = {
     dexId(id);
     if (process.env.POKEDEX_DEBUG !== "1") throw new Error("catch is a debug action: start the server with POKEDEX_DEBUG=1");
     return recordCatches([dexId(id)]);
+  },
+  spawnWild: (id) => {
+    dexId(id);
+    if (process.env.POKEDEX_DEBUG !== "1") throw new Error("spawnWild is a debug action: start the server with POKEDEX_DEBUG=1");
+    return spawnWild(id);
   },
   release: (id) => setShared(CAUGHT, caught().filter((n) => n !== dexId(id))),
   setSort: (sort) => setShared("agents.sort", SORTS.includes(sort) ? sort : "priority"),

@@ -131,7 +131,7 @@ Everything is plain HTTP and JSON on `127.0.0.1:7151`. Change the port with `POK
 - **Streak Freezes** are earned every 7 active days (2 at most) and spend themselves on a missing day that would break the streak. Rainbow needs a 2-week streak, Volcano an 8-week one.
 - **Professor Oak** gives a new save five first steps (`tutorial`); finishing them pays 5 Poke Balls.
 - **PokeDollars** (`money`) add up from Gold quests. Nothing spends them yet.
-- **`catch`** only works when the server runs with `POKEDEX_DEBUG=1`. `met` is gone (it's accepted and does nothing).
+- **Debug actions** require starting the server with `POKEDEX_DEBUG=1`: `catch(id)` records a catch, and `spawnWild(id)` puts a normal encounter at the front of the tall grass (Kanto ids 1-151). It gets three free balls and can flee, even for legendary species. At capacity, it replaces the oldest non-staying encounter; milestone encounters are preserved even if that means exceeding capacity. It records the sighting and saves. `met` is gone (it's accepted and does nothing).
 
 </details>
 

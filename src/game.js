@@ -201,7 +201,7 @@ export function game() {
 export const SAVE_VERSION = 7;
 // The rules' version: bump it with any change to what the rules compute, so an app whose copy of
 // this file is older or newer than the server's can say so (the server sends it with the state).
-export const RULES_VERSION = 4;
+export const RULES_VERSION = 5;
 const MIGRATIONS = {
   1: (g) => ({ ...g, stats: g.stats ?? blankStats() }),
   2: (g) => ({ ...g, wild: g.wild ?? (g.encounter ? [g.encounter] : []), fainted: {}, happy: g.happy ?? {} }),
@@ -985,6 +985,22 @@ function leave(g, index, how) {
 // Pokemon that waited longer than ENCOUNTER_MS flee. Mutates g.
 function expire(g, now = Date.now()) {
   for (let i = g.wild.length - 1; i >= 0; i--) if (expired(g.wild[i], now)) leave(g, i, "fled");
+}
+
+// Debug encounters use the normal queue and catch rules, including for legendary species.
+// Make room by leaving the oldest ordinary encounter; milestone encounters always stay.
+export function spawnWild(id) {
+  const g = game();
+  expire(g);
+  if (g.wild.length >= WILD_MAX) {
+    const oldest = g.wild.reduce((index, e, i) => !e.staying && (index < 0 || e.at < g.wild[index].at) ? i : index, -1);
+    if (oldest >= 0) leave(g, oldest, "left");
+  }
+  g.wild = [{ id, at: Date.now(), balls: BALLS, weak: 0, project: null }, ...g.wild];
+  g.encounters = { ...g.encounters, seen: g.encounters.seen + 1 };
+  tally(g, "seen");
+  save(g);
+  return id;
 }
 
 // A finished agent turn: XP by its length, the streak, items, quests, maybe a wild Pokemon. `branch`:
