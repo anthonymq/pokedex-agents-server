@@ -399,6 +399,32 @@ describe("gyms and the Elite Four", () => {
   const BADGE = "mods/pokedex-agents/sounds/badge.mp3";
   const seq = (...xs) => { let i = 0; Math.random = () => xs[Math.min(i++, xs.length - 1)]; };
 
+  test("delivery experience counts distinct dates across projects, including replayed results", () => {
+    withParty([1]);
+    onDays([4, 5, 4], () => {
+      for (const project of ["a", "b"]) {
+        G.finishTask(project, 1, 0);
+        G.result(project, "merged");
+      }
+    });
+    expect(G.game().deliveries).toEqual(["2027-01-04", "2027-01-05"]);
+  });
+
+  test.each([
+    [39, 89, false],
+    [40, 89, true],
+    [39, 90, true],
+  ])("Giovanni requires delivery or active-day experience: %i deliveries, %i active days", (delivered, active, won) => {
+    setSystemTime(new Date(2027, 2, 1, 10));
+    const deliveries = Array.from({ length: delivered }, (_, i) => key(new Date(2027, 0, i + 1)));
+    withParty([1], { 1: 10000 }, {
+      badges: G.KANTO.slice(0, 7), deliveries, streak: { active },
+      gyms: { at: 7, since: "2027-02-01", need: G.GYMS[7].options.map((parts) => parts.map((p) => p.min)), c: { catches: 30 } },
+    });
+    G.checkBadges();
+    expect(G.game().badges.includes("earth")).toBe(won);
+  });
+
   test("gyms open in order: Brock wants 5 active days, the first one included", () => {
     withParty([1]);
     onDays([4, 5, 6, 7], () => G.finishTask("p", 1, 0));
@@ -500,6 +526,28 @@ describe("gyms and the Elite Four", () => {
 });
 
 describe("save versions and local stats", () => {
+  test("version 6 credits retained delivery dates and extends an open Earth gym without losing progress", () => {
+    const gyms = { at: 7, since: "2027-01-01", need: [[50, 100], [50, 30]], c: { catches: 17 }, head: true };
+    herdr.state[G.GAME] = {
+      version: 6, gyms, badges: G.KANTO.slice(0, 7), streak: { active: 65 },
+      stats: { days: { "2027-01-04": { merged: 3 }, "2027-01-05": { merged: 0 }, "2027-01-06": { merged: 1 } }, lengths: [] },
+    };
+    G.migrateSave();
+    expect(G.game()).toMatchObject({
+      version: 7, deliveries: ["2027-01-04", "2027-01-06"], badges: G.KANTO.slice(0, 7), streak: { active: 65 },
+      gyms: { ...gyms, need: [[50, 100, 40], [50, 100, 90], [50, 30, 40], [50, 30, 90]] },
+    });
+    G.migrateSave();
+    expect(G.game().deliveries).toEqual(["2027-01-04", "2027-01-06"]);
+  });
+
+  test("version 6 preserves a Champion and the Hall of Fame", () => {
+    herdr.state[G.GAME] = { version: 6, badges: [...G.KANTO, "elite", "champion"], fame: { at: 1, party: [] } };
+    G.migrateSave();
+    G.checkBadges();
+    expect(G.game()).toMatchObject({ badges: [...G.KANTO, "elite", "champion"], fame: { at: 1, party: [] } });
+  });
+
   test("version 5 to 6: badges become Classic medals, task counts side medals, and the gyms start from Brock", () => {
     herdr.state[G.GAME] = { version: 5, tasks: 600, badges: ["boulder", "cascade", "elite"] };
     expect(G.migrateSave()).toBe(G.SAVE_VERSION);

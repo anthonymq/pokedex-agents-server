@@ -78,6 +78,7 @@ And on top of that:
 
 - **Quests sized to you.** Three daily and one weekly, with Bronze / Silver / Gold at 50% / 100% / 150% of *your own* median over the last two weeks. A quiet week asks less, a heavy one asks more, and every tier pays.
 - **Eight gyms**, Brock to Giovanni, one open at a time. Each challenge is sized to your own median and has alternative ways to win, so one repo and one agent can beat them all. Then the **Elite Four**, one member a week, and **Champion** with your team in the Hall of Fame.
+- **Giovanni's experience requirement:** alongside Lv50 and 100 caught (or 30 catches during his gym), merge work on 40 distinct dates, or play on 90 active days in total. Merges across repos count once per date; extra turns do not shorten either route. Save version 7 credits merge dates in retained stats and preserves earned badges and open-gym progress.
 - **Legendaries from milestones**, never the tall grass: a bird for three weekly quests in a row, Mewtwo for the Champion, Mew once the other 150 are caught. They wait until caught. 40% of wild Pokémon are species you don't have yet.
 - **Gifts** at trainer levels 5, 10, 15, 20 and 30: Eevee, Lapras, a fossil, a Hitmon, Porygon.
 - **Fair across repos.** One repo or ten, the day pays the same: turns 1-5 in full, 6-20 at 40%, 21-50 at 10%, then 3%.
@@ -159,6 +160,7 @@ The numbers aren't vibes. `bun scripts/simulate.js` plays the rules for three pe
 - the pro reaches Gold on at most 40% of theirs,
 - the regular player's first evolution lands on days 2-3, the casual player's within week 1,
 - and the pro's first Lv 100 comes no sooner than day 60.
+- Champion falls on days 274-365 for casual, 120-180 for regular, and 61-92 for pro; the regular full Dex falls on days 120-180 and the pro's by day 106.
 
 ---
 

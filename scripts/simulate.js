@@ -189,7 +189,8 @@ const fmt = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(2));
 // Phase 3: the casual player completes a quest on >= 80% of active days, the pro reaches Gold on
 // <= 40% of them; Rested XP brings the casual player's first evolution into week 1.
 // Phase 4: Champion in months 9-12 for the casual player and months 2-3 for the pro, and the pro's
-// full Kanto Dex in about 3 months (the casual player's needs Phase 5's Lures: see the roadmap).
+// full Kanto Dex in about 3 months; regular Champion and Dex in months 4-6.
+// The casual player's Dex needs Phase 5's Lures: see the roadmap.
 export function targets(runs, checks) {
   const by = Object.fromEntries(runs.map((r) => [r.name, r]));
   const rows = [
@@ -202,6 +203,8 @@ export function targets(runs, checks) {
     { key: "pro Gold days", value: by.pro.perActiveDay.goldDays, pass: by.pro.perActiveDay.goldDays <= 0.4 },
     { key: "casual first evolution (day)", value: by.casual.milestones.firstEvolution ?? -1, pass: by.casual.milestones.firstEvolution <= 7 },
     { key: "casual Champion (day)", value: by.casual.milestones["badge:champion"] ?? -1, pass: by.casual.milestones["badge:champion"] >= 274 && by.casual.milestones["badge:champion"] <= 365 },
+    { key: "regular Champion (day)", value: by.regular.milestones["badge:champion"] ?? -1, pass: by.regular.milestones["badge:champion"] >= 120 && by.regular.milestones["badge:champion"] <= 180 },
+    { key: "regular full Kanto Dex (day)", value: by.regular.milestones.fullDex ?? -1, pass: by.regular.milestones.fullDex >= 120 && by.regular.milestones.fullDex <= 180 },
     { key: "pro Champion (day)", value: by.pro.milestones["badge:champion"] ?? -1, pass: by.pro.milestones["badge:champion"] >= 61 && by.pro.milestones["badge:champion"] <= 92 },
     { key: "pro full Kanto Dex (day)", value: by.pro.milestones.fullDex ?? -1, pass: by.pro.milestones.fullDex <= 106 },
   ];

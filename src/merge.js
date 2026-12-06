@@ -1,6 +1,6 @@
 // Two saves made one: the server's and another app's (Herdr's shared.json), each earned on its
 // own agents. Counts add up, sets join, and for a choice both made (a partner) `theirs` wins.
-import { GAME, CAUGHT, PARTNERS, PROJECTS } from "./game.js";
+import { GAME, CAUGHT, PARTNERS, PROJECTS, GYMS } from "./game.js";
 
 const sumBy = (a = {}, b = {}) => {
   const out = { ...a };
@@ -26,6 +26,8 @@ function mergeGame(a, b) {
   const dex = { ...(b.dex ?? {}) };
   for (const [id, e] of Object.entries(a.dex ?? {})) if (!dex[id] || e.at < dex[id].at) dex[id] = e;
   const recentLen = Math.max(a.recent?.length ?? 0, b.recent?.length ?? 0);
+  const stats = mergeStats(a.stats, b.stats);
+  const gymOwner = a.gyms ? a : b;
   return {
     ...b, ...a,
     xp: sumBy(a.xp, b.xp),
@@ -44,6 +46,11 @@ function mergeGame(a, b) {
     badges: union(a.badges, b.badges),
     medals: union(a.medals, b.medals),
     classic: union(a.classic, b.classic),
+    deliveries: union(union(a.deliveries, b.deliveries), Object.entries(stats?.days ?? {}).filter(([, d]) => d.merged > 0).map(([k]) => k)).sort().slice(-40),
+    // A newer save on the other side can skip migration of this older open gym.
+    gyms: gymOwner.gyms?.at === 7 && (gymOwner.version ?? 1) < 7
+      ? { ...gymOwner.gyms, need: GYMS[7].options.map((parts) => parts.map((p) => p.min)) }
+      : gymOwner.gyms,
     shiny: union(a.shiny, b.shiny),
     encounter: null,
     wild: [],
@@ -56,7 +63,7 @@ function mergeGame(a, b) {
     quests: a.quests ?? b.quests ?? null,
     // An unversioned save is version 1; the server upgrades the result after the merge.
     version: Math.max(a.version ?? 1, b.version ?? 1),
-    stats: mergeStats(a.stats, b.stats),
+    stats,
   };
 }
 

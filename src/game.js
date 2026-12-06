@@ -99,6 +99,9 @@ const STONES = ["fire", "water", "thunder", "leaf", "moon"];
 // an option's parts must all hold. A part counts from the day the gym opened, except `streak`, `level`
 // and `caught`, which read the save as it is. With `mult`, a part asks for that many active days of the
 // player's own median (over the 14 days before the gym opened), never under `min`.
+// Giovanni also asks for experience across distinct days, earned before or during his gym:
+// 40 days with a merged result, or 90 active days. Extra turns or merges on a day don't help.
+const EARTH_EXPERIENCE = [{ key: "delivered", min: 40 }, { key: "active", min: 90 }];
 export const GYMS = [
   { id: "boulder", leader: "Brock", name: "Boulder", color: "#a8a29a", options: [[{ key: "days", min: 5 }]] },
   { id: "cascade", leader: "Misty", name: "Cascade", color: "#5aa9e6", options: [[{ key: "fast", min: 10, mult: 4 }], [{ key: "answered", min: 12, mult: 4 }]] },
@@ -107,7 +110,7 @@ export const GYMS = [
   { id: "soul", leader: "Koga", name: "Soul", color: "#e58ad6", options: [[{ key: "silver", min: 10 }], [{ key: "gold", min: 4 }]] },
   { id: "marsh", leader: "Sabrina", name: "Marsh", color: "#d4af37", options: [[{ key: "merged", min: 3 }], [{ key: "long", min: 5, mult: 3 }]] },
   { id: "volcano", leader: "Blaine", name: "Volcano", color: "#ef6b4a", options: [[{ key: "streak", min: 56 }], [{ key: "days", min: 30 }]] },
-  { id: "earth", leader: "Giovanni", name: "Earth", color: "#5fbf77", options: [[{ key: "level", min: 50 }, { key: "caught", min: 100 }], [{ key: "level", min: 50 }, { key: "catches", min: 30 }]] },
+  { id: "earth", leader: "Giovanni", name: "Earth", color: "#5fbf77", options: [{ key: "caught", min: 100 }, { key: "catches", min: 30 }].flatMap((catchPart) => EARTH_EXPERIENCE.map((experience) => [{ key: "level", min: 50 }, catchPart, experience])) },
 ];
 // The Elite Four: after the eight badges, one member a week, in order. Only the member's week counts;
 // a week that falls short is tried again the next one. Beating Lance makes the player Champion.
@@ -117,7 +120,7 @@ export const LEAGUE = [
   { id: "agatha", leader: "Agatha", options: [[{ key: "varied", min: 2 }]] },
   { id: "lance", leader: "Lance", options: [[{ key: "weekly", min: 1 }], [{ key: "silver", min: 6 }]] },
 ];
-const NOW_KEYS = new Set(["streak", "level", "caught"]);
+const NOW_KEYS = new Set(["streak", "level", "caught", "delivered", "active"]);
 const pl = (n) => (n > 1 ? "s" : "");
 const PART = {
   days: (n) => `be active on ${n} days`,
@@ -136,6 +139,8 @@ const PART = {
   level: (n) => `train a Pokemon to Lv ${n}`,
   caught: (n) => `catch ${n} Pokemon`,
   catches: (n) => `catch ${n} wild Pokemon while this gym is open`,
+  delivered: (n) => `merge work on ${n} different days`,
+  active: (n) => `be active on ${n} days in total`,
 };
 const optionsText = (options, needs) => options.map((parts, i) => parts.map((p, j) => PART[p.key](needs?.[i]?.[j] ?? p.min)).join(" and ")).join(", or ");
 export const KANTO = GYMS.map((x) => x.id);
@@ -176,6 +181,7 @@ export function game() {
     tutorial: g.tutorial !== undefined ? g.tutorial : Object.keys(g).length ? null : [],
     gyms: g.gyms ?? null, league: g.league ?? null, medals: g.medals ?? [], classic: g.classic ?? [],
     legends: g.legends ?? { run: 0, week: null, mew: false }, fame: g.fame ?? null,
+    deliveries: g.deliveries ?? [],
     // A save written before versioning is version 1; a brand-new one starts at the current version.
     version: g.version ?? (Object.keys(g).length ? 1 : SAVE_VERSION), stats: g.stats ?? blankStats(),
   };
@@ -190,10 +196,12 @@ export function game() {
 //           days already recorded, up to 2); no tutorial for a save that already played.
 //   5 -> 6: gyms. Badges earned before become Classic medals (each gives its gym a 50% head start),
 //           task counts become side medals, and the gyms start from Brock.
-export const SAVE_VERSION = 6;
+//   6 -> 7: delivery dates (up to Giovanni's 40); credit retained stats and extend an open Earth gym
+//           without resetting its counters, date or Classic head start. Earned badges stay earned.
+export const SAVE_VERSION = 7;
 // The rules' version: bump it with any change to what the rules compute, so an app whose copy of
 // this file is older or newer than the server's can say so (the server sends it with the state).
-export const RULES_VERSION = 3;
+export const RULES_VERSION = 4;
 const MIGRATIONS = {
   1: (g) => ({ ...g, stats: g.stats ?? blankStats() }),
   2: (g) => ({ ...g, wild: g.wild ?? (g.encounter ? [g.encounter] : []), fainted: {}, happy: g.happy ?? {} }),
@@ -208,6 +216,11 @@ const MIGRATIONS = {
     const medals = MEDALS.filter((m) => m.test({ tasks })).map((m) => m.id);
     return { ...g, classic: g.badges ?? [], badges: [], medals, gyms: null, league: null, legends: { run: 0, week: null, mew: false }, fame: null };
   },
+  6: (g) => ({
+    ...g,
+    deliveries: Object.entries(g.stats?.days ?? {}).filter(([, d]) => d.merged > 0).map(([k]) => k).sort().slice(-40),
+    gyms: g.gyms?.at === 7 ? { ...g.gyms, need: GYMS[7].options.map((parts) => parts.map((p) => p.min)) } : g.gyms,
+  }),
 };
 // Writes the game; `encounter` mirrors the head of the queue for views that show one Pokemon.
 function put(g) {
@@ -465,6 +478,8 @@ function partValue(g, key, c) {
   if (key === "streak") return g.streak.days;
   if (key === "level") return Math.max(0, ...Object.values(g.pokemon).map(levelOf));
   if (key === "caught") return (shared(CAUGHT) ?? []).length;
+  if (key === "delivered") return g.deliveries.length;
+  if (key === "active") return g.streak.active;
   return c[key] ?? 0;
 }
 function optionsView(g, options, need, c, head) {
@@ -914,6 +929,7 @@ export function result(project, kind) {
   const evolved = award(g, Math.round(RESULT_XP[kind] * dailyRate(g)));
   // A merge also finds something rare.
   if (kind === "merged") {
+    g.deliveries = addOnce(g.deliveries, day(new Date())).sort().slice(-40);
     gain(g, "ultra");
     remember(g, "items", "ultra");
   }

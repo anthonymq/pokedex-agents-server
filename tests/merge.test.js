@@ -36,3 +36,23 @@ test("a null game on either side is an empty one", () => {
   expect(mergeSaves({ [G]: { tasks: 2 } }, { [G]: null })[G].tasks).toBe(2);
   expect(mergeSaves({ [G]: null }, { [G]: { tasks: 3 } })[G].tasks).toBe(3);
 });
+
+test("delivery dates join without counting the same day twice", () => {
+  const merged = mergeSaves(
+    { [G]: { deliveries: ["2027-01-04", "2027-01-05"] } },
+    { [G]: { deliveries: ["2027-01-05", "2027-01-06"] } },
+  );
+  expect(merged[G].deliveries).toEqual(["2027-01-04", "2027-01-05", "2027-01-06"]);
+});
+
+test("joining version 6 with version 7 credits old delivery stats and extends the old open gym", () => {
+  const gyms = { at: 7, since: "2027-01-01", need: [[50, 100], [50, 30]], c: { catches: 12 }, head: true };
+  const merged = mergeSaves(
+    { [G]: { version: 6, gyms, stats: { days: { "2027-01-04": { merged: 2 } }, lengths: [] } } },
+    { [G]: { version: 7, deliveries: ["2027-01-05"] } },
+  );
+  expect(merged[G]).toMatchObject({
+    version: 7, deliveries: ["2027-01-04", "2027-01-05"],
+    gyms: { ...gyms, need: [[50, 100, 40], [50, 100, 90], [50, 30, 40], [50, 30, 90]] },
+  });
+});
