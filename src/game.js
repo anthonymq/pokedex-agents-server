@@ -201,7 +201,7 @@ export function game() {
 export const SAVE_VERSION = 7;
 // The rules' version: bump it with any change to what the rules compute, so an app whose copy of
 // this file is older or newer than the server's can say so (the server sends it with the state).
-export const RULES_VERSION = 7;
+export const RULES_VERSION = 8;
 const MIGRATIONS = {
   1: (g) => ({ ...g, stats: g.stats ?? blankStats() }),
   2: (g) => ({ ...g, wild: g.wild ?? (g.encounter ? [g.encounter] : []), fainted: {}, happy: g.happy ?? {} }),
@@ -585,12 +585,12 @@ export function wildLevel(id) {
   const from = EVOLVED_FROM[id];
   return from ? Math.max(from[1], wildLevel(from[0])) : WILD_MIN[id];
 }
-// The games' starter is Lv5, so a lead counts as at least WILD_FLOOR: Caterpie and Weedle from the start.
+// The games' starter is Lv5, so the level counts as at least WILD_FLOOR: Caterpie and Weedle from the start.
 export const WILD_FLOOR = 5;
-// The species the lead's level has reached, evolved forms included.
+// The species reached by the party's highest level or the trainer level, whichever is higher, evolved forms
+// included: a weaker lead never shrinks it.
 export function wildPool(g) {
-  const lead = g.party?.[0];
-  const level = Math.max(WILD_FLOOR, lead ? levelOf(g.pokemon?.[lead]) : 1);
+  const level = Math.max(WILD_FLOOR, trainerLevel(g), ...(g.party ?? []).map((id) => levelOf(g.pokemon?.[id])));
   return Array.from({ length: 151 }, (_, i) => i + 1).filter((id) => !LEGENDARY.includes(id) && wildLevel(id) <= level);
 }
 // A wild Pokemon from the pool: MISSING_SHARE of them from species not caught yet.

@@ -678,6 +678,10 @@ describe("the tall grass queue", () => {
     expect(pool).not.toContain(125); // Electabuzz: Lv33
     expect(pool).not.toContain(6); // Charizard: Lv36
     expect(pool).not.toContain(150);
+    withParty([10, 143], { 10: 0, 143: 4 * 30 ** 2 }); // a Lv1 lead: the party's best (Lv30) counts
+    expect(G.wildPool(G.game())).toEqual(pool);
+    withParty([10], {}, { lifetime: 40 * 36 ** 2 }); // trainer level 36 beats the party
+    expect(G.wildPool(G.game())).toContain(6); // Charizard: Lv36
     withParty([10], {}); // a Lv1 lead too
     expect(G.wildPool(G.game())).toEqual(start);
     for (const r of [0.01, 0.05, 0.1, 0.14]) { // under ENCOUNTER_CHANCE: each turn meets one
