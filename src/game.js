@@ -201,7 +201,7 @@ export function game() {
 export const SAVE_VERSION = 7;
 // The rules' version: bump it with any change to what the rules compute, so an app whose copy of
 // this file is older or newer than the server's can say so (the server sends it with the state).
-export const RULES_VERSION = 6;
+export const RULES_VERSION = 7;
 const MIGRATIONS = {
   1: (g) => ({ ...g, stats: g.stats ?? blankStats() }),
   2: (g) => ({ ...g, wild: g.wild ?? (g.encounter ? [g.encounter] : []), fainted: {}, happy: g.happy ?? {} }),
@@ -575,14 +575,12 @@ export const WILD_MIN = {
   125: 33, 126: 34, 127: 20, 128: 26, 129: 5, 131: 15, 132: 23, 133: 25, 137: 18, 138: 30, 140: 30, 142: 30,
   143: 30, 147: 15,
 };
-// A stone or a trade has no level: such evolved forms are met from ITEM_LEVEL, or their earlier form's.
-const ITEM_LEVEL = 25;
 const EVOLVED_FROM = Object.fromEntries([
   ...Object.entries(EVOLVE).map(([from, [to, level]]) => [to, [Number(from), level]]),
-  ...Object.entries(ITEM_EVOLVE).flatMap(([from, by]) => Object.values(by).map((to) => [to, [Number(from), ITEM_LEVEL]])),
+  ...Object.entries(ITEM_EVOLVE).flatMap(([from, by]) => Object.values(by).map((to) => [to, [Number(from), 0]])),
 ]);
-// The lowest level a species is met at: a base form's WILD_MIN; an evolved form, the level it evolves at,
-// never under its earlier form's own. Charizard: Lv36; Raichu: Lv25.
+// The lowest level a species is met at: a base form's WILD_MIN; an evolved form, the level it evolves at
+// (a stone or a trade: its earlier form's), never under its earlier form's own. Charizard: Lv36; Raichu: Lv3.
 export function wildLevel(id) {
   const from = EVOLVED_FROM[id];
   return from ? Math.max(from[1], wildLevel(from[0])) : WILD_MIN[id];

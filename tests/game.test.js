@@ -666,7 +666,7 @@ describe("the tall grass queue", () => {
     const evolved = new Set(Object.values(G.ITEM_EVOLVE).flatMap(Object.values));
     expect(ids.length).toBe(74);
     expect(ids.filter((id) => evolved.has(id) || [2, 3, 5, 6, 26, 144, 150].includes(id))).toEqual([]);
-    expect([5, 6, 26, 149].map(G.wildLevel)).toEqual([16, 36, 25, 55]); // Charmeleon, Charizard, Raichu (stone), Dragonite
+    expect([5, 6, 26, 149].map(G.wildLevel)).toEqual([16, 36, 3, 55]); // Charmeleon, Charizard, Raichu (stone: Pikachu's), Dragonite
     withParty([16], { 16: 4 * 2 ** 2 }); // Pidgey Lv2 counts as Lv5, the games' starter level
     const start = G.wildPool(G.game());
     expect(start).toEqual(expect.arrayContaining([10, 13, 16, 19, 21, 25, 29, 32]));
@@ -674,7 +674,7 @@ describe("the tall grass queue", () => {
     withParty([143], { 143: 4 * 30 ** 2 }); // Snorlax Lv30
     const pool = G.wildPool(G.game());
     expect(pool).toEqual(expect.arrayContaining([143, 5, 26]));
-    expect(start).not.toContain(26); // no Raichu before Lv25
+    expect(start).toContain(26); // Raichu from the start, like Pikachu
     expect(pool).not.toContain(125); // Electabuzz: Lv33
     expect(pool).not.toContain(6); // Charizard: Lv36
     expect(pool).not.toContain(150);
