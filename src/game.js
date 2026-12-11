@@ -181,7 +181,7 @@ export function game() {
     tutorial: g.tutorial !== undefined ? g.tutorial : Object.keys(g).length ? null : [],
     gyms: g.gyms ?? null, league: g.league ?? null, medals: g.medals ?? [], classic: g.classic ?? [],
     legends: g.legends ?? { run: 0, week: null, mew: false }, fame: g.fame ?? null,
-    deliveries: g.deliveries ?? [],
+    deliveries: g.deliveries ?? [], helpers: g.helpers ?? 0,
     // A save written before versioning is version 1; a brand-new one starts at the current version.
     version: g.version ?? (Object.keys(g).length ? 1 : SAVE_VERSION), stats: g.stats ?? blankStats(),
   };
@@ -201,7 +201,7 @@ export function game() {
 export const SAVE_VERSION = 7;
 // The rules' version: bump it with any change to what the rules compute, so an app whose copy of
 // this file is older or newer than the server's can say so (the server sends it with the state).
-export const RULES_VERSION = 5;
+export const RULES_VERSION = 6;
 const MIGRATIONS = {
   1: (g) => ({ ...g, stats: g.stats ?? blankStats() }),
   2: (g) => ({ ...g, wild: g.wild ?? (g.encounter ? [g.encounter] : []), fainted: {}, happy: g.happy ?? {} }),
@@ -564,14 +564,44 @@ function weeklyDone(g, wk) {
   g.legends = { ...l, week: wk, run: run >= 3 && bird ? 0 : run };
   if (run >= 3 && bird) summon(g, bird, "Three strong weeks in a row drew a legendary bird.");
 }
-// A wild Pokemon: MISSING_SHARE of them from species not caught yet, never a legendary.
-function wildId() {
+// The lowest level each base form (nothing evolves into it, legendaries aside) is met in Pokemon Red/Blue
+// by any means (grass, fishing, a gift, a trade), from PokeAPI's encounter data.
+export const WILD_MIN = {
+  1: 5, 4: 5, 7: 5, 10: 3, 13: 3, 16: 2, 19: 2, 21: 3, 23: 6, 25: 3, 27: 6, 29: 2,
+  32: 2, 35: 8, 37: 15, 39: 3, 41: 6, 43: 12, 46: 8, 48: 22, 50: 15, 52: 10, 54: 15, 56: 10,
+  58: 15, 60: 10, 63: 6, 66: 15, 69: 12, 72: 5, 74: 7, 77: 28, 79: 15, 81: 21, 83: 3, 84: 18,
+  86: 28, 88: 30, 90: 15, 92: 18, 95: 13, 96: 9, 98: 15, 100: 14, 102: 23, 104: 20, 106: 30, 107: 30,
+  108: 23, 109: 30, 111: 25, 113: 23, 114: 22, 115: 25, 116: 15, 118: 10, 120: 15, 122: 8, 123: 23, 124: 23,
+  125: 33, 126: 34, 127: 20, 128: 26, 129: 5, 131: 15, 132: 23, 133: 25, 137: 18, 138: 30, 140: 30, 142: 30,
+  143: 30, 147: 15,
+};
+// A stone or a trade has no level: such evolved forms are met from ITEM_LEVEL, or their earlier form's.
+const ITEM_LEVEL = 25;
+const EVOLVED_FROM = Object.fromEntries([
+  ...Object.entries(EVOLVE).map(([from, [to, level]]) => [to, [Number(from), level]]),
+  ...Object.entries(ITEM_EVOLVE).flatMap(([from, by]) => Object.values(by).map((to) => [to, [Number(from), ITEM_LEVEL]])),
+]);
+// The lowest level a species is met at: a base form's WILD_MIN; an evolved form, the level it evolves at,
+// never under its earlier form's own. Charizard: Lv36; Raichu: Lv25.
+export function wildLevel(id) {
+  const from = EVOLVED_FROM[id];
+  return from ? Math.max(from[1], wildLevel(from[0])) : WILD_MIN[id];
+}
+// The games' starter is Lv5, so a lead counts as at least WILD_FLOOR: Caterpie and Weedle from the start.
+export const WILD_FLOOR = 5;
+// The species the lead's level has reached, evolved forms included.
+export function wildPool(g) {
+  const lead = g.party?.[0];
+  const level = Math.max(WILD_FLOOR, lead ? levelOf(g.pokemon?.[lead]) : 1);
+  return Array.from({ length: 151 }, (_, i) => i + 1).filter((id) => !LEGENDARY.includes(id) && wildLevel(id) <= level);
+}
+// A wild Pokemon from the pool: MISSING_SHARE of them from species not caught yet.
+function wildId(g) {
+  const pool = wildPool(g);
   const have = new Set(shared(CAUGHT) ?? []);
-  const missing = Array.from({ length: 151 }, (_, i) => i + 1).filter((id) => !have.has(id) && !LEGENDARY.includes(id));
-  if (missing.length && Math.random() < MISSING_SHARE) return missing[Math.floor(Math.random() * missing.length)];
-  let id;
-  do id = 1 + Math.floor(Math.random() * 151); while (LEGENDARY.includes(id));
-  return id;
+  const missing = pool.filter((id) => !have.has(id));
+  const from = missing.length && Math.random() < MISSING_SHARE ? missing : pool;
+  return from[Math.floor(Math.random() * from.length)];
 }
 
 // Awards every badge the save already qualifies for, after progress came in from outside the rules
@@ -955,6 +985,57 @@ export function baseOf(id) {
 // A default partner, from whatever a client hashed: always a base form, never a legendary.
 export const defaultPartner = (id) => (LEGENDARY.includes(id) ? STARTERS[id % 3] : baseOf(id));
 
+// --- Mascots are caught Pokemon. While the Pokedex holds fewer Pokemon than there are projects, a project
+// met for the first time brings a helper: a random base form met at Lv1-3 in Red/Blue (one not caught yet
+// when there is one), caught at once and made its mascot, up to HELPERS_MAX in a save. Otherwise a new
+// project's mascot is one of the caught Pokemon, the same one for a given project.
+export const HELPERS_MAX = 5;
+const HELPER_LEVEL = 3;
+const stableIndex = (key, n) => {
+  let h = 0;
+  for (const ch of String(key)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return h % n;
+};
+// `projects`: the save's keys of projects an app just met; a project with a mascot keeps it.
+export function assignPartners(projects) {
+  const g = game();
+  const partners = { ...(shared(PARTNERS) ?? {}) };
+  let changed = false, gifted = false;
+  for (const project of projects) {
+    if (partners[project] !== undefined) continue;
+    const caught = shared(CAUGHT) ?? [];
+    if (caught.length < Object.keys(partners).length + 1 && g.helpers < HELPERS_MAX) {
+      const pool = Object.keys(WILD_MIN).map(Number).filter((id) => WILD_MIN[id] <= HELPER_LEVEL);
+      const fresh = pool.filter((id) => !caught.includes(id));
+      const from = fresh.length ? fresh : pool;
+      const id = from[Math.floor(Math.random() * from.length)];
+      addCaught(g, [id], "gift", project);
+      g.helpers += 1;
+      partners[project] = id;
+      gifted = true;
+      notify({ title: `${nameOf(id)} joined you!`, body: `A helper for ${projectLabel(project)}: it's the project's mascot.`, level: "success", icon: `mods/pokedex-agents/pokemon/${id}.png` });
+    } else if (caught.length) {
+      partners[project] = caught[stableIndex(project, caught.length)];
+    } else continue;
+    changed = true;
+  }
+  if (changed) setShared(PARTNERS, partners);
+  if (gifted) save(g);
+}
+// Every mascot not in the Pokedex becomes one that is (the same one for a given project).
+export function fixPartners() {
+  const caught = shared(CAUGHT) ?? [];
+  const partners = shared(PARTNERS) ?? {};
+  if (!caught.length) return;
+  const fixed = Object.fromEntries(Object.entries(partners).map(([k, id]) => [k, caught.includes(id) ? id : caught[stableIndex(k, caught.length)]]));
+  if (Object.entries(fixed).some(([k, id]) => partners[k] !== id)) setShared(PARTNERS, fixed);
+}
+// A project's mascot, picked by the person: one of the caught Pokemon.
+export function setPartner(project, id) {
+  if (!(shared(CAUGHT) ?? []).includes(id)) throw new Error(`${nameOf(id)} isn't in your Pokedex`);
+  setShared(PARTNERS, { ...(shared(PARTNERS) ?? {}), [project]: id });
+}
+
 // An agent stopped needing the person after `ms`. A quick answer counts for a quest and makes the
 // project's partner happy (+25% XP on its next task). In hard mode, one left waiting FAINT_MS or more
 // makes the partner faint until its next task.
@@ -1080,7 +1161,7 @@ export function finishTask(project, partnerId, ms, app = null, branch = null) {
   expire(g);
   g.wild = g.wild.map((e) => ({ ...e, weak: Math.min(3, (e.weak ?? 0) + 1) }));
   if (g.wild.length < WILD_MAX && Math.random() < ENCOUNTER_CHANCE) {
-    const wild = wildId();
+    const wild = wildId(g);
     g.wild = [...g.wild, { id: wild, at: Date.now(), balls: BALLS, weak: 0, project }];
     g.encounters = { ...g.encounters, seen: g.encounters.seen + 1 };
     tally(g, "seen");
@@ -1115,6 +1196,8 @@ export function throwBall(ball = "poke", index = 0) {
   if (!free) g.bag = { ...g.bag, [ball]: g.bag[ball] - 1 };
   if (Math.random() < throwRate(e, ball)) {
     addCaught(g, [e.id], "wild", e.project ?? null);
+    // An evolved form is caught at the level it evolves at, never lower than it already was.
+    if (EVOLVED_FROM[e.id]) g.pokemon = { ...g.pokemon, [e.id]: Math.max(g.pokemon[e.id] ?? 0, 4 * wildLevel(e.id) ** 2) };
     leave(g, index, "caught");
     bump(g, (c) => { c.catches += 1; });
     learn(g, "catch");

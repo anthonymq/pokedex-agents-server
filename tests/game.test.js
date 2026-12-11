@@ -513,15 +513,15 @@ describe("gyms and the Elite Four", () => {
     expect(G.game().wild[0]).toMatchObject({ id: 151, staying: true });
   });
 
-  test("the tall grass holds no legendary, and 40% of encounters are species not caught yet", () => {
-    withParty([1]);
-    herdr.state[G.CAUGHT] = Array.from({ length: 151 }, (_, i) => i + 1).filter((id) => id !== 133 && id !== 144);
-    seq(0.99, 0.1, 0.1, 0); // no stone, an encounter, from the missing ones (Eevee: Articuno never)
+  test("40% of encounters are species not caught yet, among the ones the lead's level has reached", () => {
+    withParty([1]); // Lv1, counted as Lv5
+    herdr.state[G.CAUGHT] = Array.from({ length: 151 }, (_, i) => i + 1).filter((id) => id !== 29 && id !== 133);
+    seq(0.99, 0.1, 0.1, 0); // no stone, an encounter, from the missing ones (Nidoran F: Eevee is Lv25)
     G.finishTask("p", 1, 0);
-    expect(G.game().wild.map((e) => e.id)).toEqual([133]);
-    seq(0.99, 0.1, 0.9, 143.5 / 151, 0); // the usual roll lands on Articuno: rolled again
+    expect(G.game().wild.map((e) => e.id)).toEqual([29]);
+    seq(0.99, 0.1, 0.9, 0); // from the whole pool
     G.finishTask("p", 1, 0);
-    expect(G.game().wild.map((e) => e.id)).toEqual([133, 1]);
+    expect(G.game().wild.map((e) => e.id)).toEqual([29, 1]);
   });
 });
 
@@ -617,7 +617,84 @@ describe("save versions and local stats", () => {
   });
 });
 
+describe("project mascots", () => {
+  const early = Object.keys(G.WILD_MIN).map(Number).filter((id) => G.WILD_MIN[id] <= 3);
+
+  test("a new project brings a helper while the Pokedex holds fewer Pokemon than projects, up to 5", () => {
+    withParty([4]); // the starter only
+    G.assignPartners(["a"]); // 1 caught, 1 project: no helper
+    expect(herdr.state[G.PARTNERS]).toEqual({ a: 4 });
+    G.assignPartners(["b", "c", "d", "e", "f", "g", "h"]);
+    const partners = herdr.state[G.PARTNERS];
+    const helpers = ["b", "c", "d", "e", "f"].map((k) => partners[k]);
+    expect(helpers.every((id) => early.includes(id))).toBe(true);
+    expect(new Set(helpers).size).toBe(5); // each one new to the Pokedex
+    expect(G.game().helpers).toBe(5);
+    expect(herdr.state[G.CAUGHT]).toEqual(expect.arrayContaining(helpers));
+    expect(herdr.state[G.CAUGHT]).toContain(partners.g); // no 6th helper: a caught one
+    expect(titles().filter((t) => t.endsWith("joined you!")).length).toBe(5);
+    G.assignPartners(["a"]);
+    expect(herdr.state[G.PARTNERS].a).toBe(4); // a mascot is never replaced
+  });
+
+  test("with enough caught Pokemon, a new project's mascot is one of them, the same one each time", () => {
+    withParty([1, 4, 7]);
+    G.assignPartners(["x"]);
+    const first = herdr.state[G.PARTNERS].x;
+    expect([1, 4, 7]).toContain(first);
+    herdr.state[G.PARTNERS] = {};
+    G.assignPartners(["x"]);
+    expect(herdr.state[G.PARTNERS].x).toBe(first);
+    expect(G.game().helpers).toBe(0);
+  });
+
+  test("mascots not in the Pokedex become caught ones, and only caught ones can be picked", () => {
+    withParty([1, 4]);
+    herdr.state[G.PARTNERS] = { a: 4, b: 150 };
+    G.fixPartners();
+    expect(herdr.state[G.PARTNERS].a).toBe(4);
+    expect([1, 4]).toContain(herdr.state[G.PARTNERS].b);
+    expect(() => G.setPartner("a", 25)).toThrow("isn't in your Pokedex");
+    G.setPartner("a", 1);
+    expect(herdr.state[G.PARTNERS].a).toBe(1);
+  });
+});
+
 describe("the tall grass queue", () => {
+  test("wild Pokemon are the species the lead's level has reached, evolved forms from their evolution level", () => {
+    const ids = Object.keys(G.WILD_MIN).map(Number);
+    const evolved = new Set(Object.values(G.ITEM_EVOLVE).flatMap(Object.values));
+    expect(ids.length).toBe(74);
+    expect(ids.filter((id) => evolved.has(id) || [2, 3, 5, 6, 26, 144, 150].includes(id))).toEqual([]);
+    expect([5, 6, 26, 149].map(G.wildLevel)).toEqual([16, 36, 25, 55]); // Charmeleon, Charizard, Raichu (stone), Dragonite
+    withParty([16], { 16: 4 * 2 ** 2 }); // Pidgey Lv2 counts as Lv5, the games' starter level
+    const start = G.wildPool(G.game());
+    expect(start).toEqual(expect.arrayContaining([10, 13, 16, 19, 21, 25, 29, 32]));
+    expect(start.every((id) => G.wildLevel(id) <= 5)).toBe(true);
+    withParty([143], { 143: 4 * 30 ** 2 }); // Snorlax Lv30
+    const pool = G.wildPool(G.game());
+    expect(pool).toEqual(expect.arrayContaining([143, 5, 26]));
+    expect(start).not.toContain(26); // no Raichu before Lv25
+    expect(pool).not.toContain(125); // Electabuzz: Lv33
+    expect(pool).not.toContain(6); // Charizard: Lv36
+    expect(pool).not.toContain(150);
+    withParty([10], {}); // a Lv1 lead too
+    expect(G.wildPool(G.game())).toEqual(start);
+    for (const r of [0.01, 0.05, 0.1, 0.14]) { // under ENCOUNTER_CHANCE: each turn meets one
+      withParty([16], { 16: 4 * 2 ** 2 });
+      roll(r);
+      G.finishTask("p", 16, 0);
+      expect(start).toContain(G.game().wild[0].id);
+    }
+  });
+
+  test("an evolved form is caught at the level it evolves at", () => {
+    withParty([143], { 143: 4 * 40 ** 2 }, { wild: [{ id: 6, at: Date.now(), balls: 3, weak: 0, project: null }] });
+    roll(0.01);
+    expect(G.throwBall()).toBe("caught");
+    expect(G.levelOf(G.game().pokemon[6])).toBe(36);
+  });
+
   test("wild Pokemon wait in a queue of at most 5, and one met an hour ago is still there", () => {
     roll(0.01);
     for (let i = 0; i < 7; i++) G.finishTask("p", 1, 0);
@@ -746,10 +823,10 @@ describe("Professor Oak's tutorial", () => {
     expect(G.game().tutorial).toEqual([]);
     G.finishTask("p", 4, 0);
     expect(G.game().tutorial).toEqual(["agent", "task"]);
-    roll(0.01); // an encounter (Ivysaur), then a catch
+    roll(0.01); // an encounter (Bulbasaur, the first species a new lead can meet), then a catch
     G.finishTask("p", 4, 0);
     expect(G.throwBall()).toBe("caught");
-    G.setLead(2);
+    G.setLead(1);
     G.markSeen("trainer");
     const g = G.game();
     expect([g.tutorial, g.bag.poke]).toEqual([null, 5]);

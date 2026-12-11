@@ -47,6 +47,8 @@ async function nextState(reader, test) {
 }
 
 test("changes go through named actions and land in the saved game", async () => {
+  expect((await call("setPartner", "/code/app", 25)).ok).toBe(false); // a mascot is a caught Pokemon
+  setShared(CAUGHT, [25]);
   expect(await call("setPartner", "/code/app", 25)).toEqual({ ok: true, value: null });
   expect(Object.values(shared(PARTNERS))).toEqual([25]);
   expect((await call("catch", 4)).ok).toBe(false); // a debug action
@@ -129,6 +131,7 @@ test("debug spawnWild rejects an invalid Kanto number without changing the save"
 });
 
 test("project names are hashed in the save and kept readable only on this machine", async () => {
+  setShared(CAUGHT, [...new Set([...(shared(CAUGHT) ?? []), 7])]);
   await call("setPartner", "/work/secret-client-repo", 7);
   await call("resolveProject", "client space", "/work/secret-client-repo");
   const [key] = Object.entries(shared(PARTNERS)).find(([, id]) => id === 7);
@@ -143,7 +146,7 @@ test("project names are hashed in the save and kept readable only on this machin
 
 test("a save with readable project keys is hashed when it comes in", async () => {
   const game = { version: 5, party: [4], pokemon: { 4: 100 }, dex: { 4: { at: 1, project: "/old/repo", how: "wild" } }, happy: { "/old/repo": true } };
-  expect((await call("import", { [GAME]: game, [PARTNERS]: { "/old/repo": 4 } })).ok).toBe(true);
+  expect((await call("import", { [GAME]: game, [CAUGHT]: [4], [PARTNERS]: { "/old/repo": 4 } })).ok).toBe(true);
   const key = (await (await fetch(`${base}/state`)).json()).shared["pokedex.keys"]["/old/repo"];
   expect(shared(PARTNERS)[key]).toBe(4);
   expect(shared(GAME).dex[4].project).toBe(key);

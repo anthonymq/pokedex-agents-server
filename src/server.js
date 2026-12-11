@@ -12,7 +12,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { STATE_DIR, writeJson, locked, shared, setShared, sharedFile, allShared, notes, asCaller } from "./store.js";
-import { game, throwBall, runAway, spawnWild, useItem, recordCatches, finishTask, finishSubTask, unblocked, migrateProject, checkBadges, migrateSave, digest, setOption, defaultPartner, chooseStarter, setParty, setLead, claimGift, result, markSeen, rerollQuest, quests, liveStreak, liveWeek, gymView, GAME, CAUGHT, PARTNERS, PROJECTS, SAVE_VERSION, RULES_VERSION } from "./game.js";
+import { game, throwBall, runAway, spawnWild, useItem, recordCatches, finishTask, finishSubTask, unblocked, migrateProject, checkBadges, migrateSave, digest, setOption, assignPartners, fixPartners, setPartner, chooseStarter, setParty, setLead, claimGift, result, markSeen, rerollQuest, quests, liveStreak, liveWeek, gymView, GAME, CAUGHT, PARTNERS, PROJECTS, SAVE_VERSION, RULES_VERSION } from "./game.js";
 import { mergeSaves } from "./merge.js";
 import { projectId as pid, hashOnly, hashSave } from "./keys.js";
 import { shareText, intentUrl, renderCard, spriteDir, copyImage } from "./share.js";
@@ -81,8 +81,8 @@ const ACTIONS = {
   seen: (key) => markSeen(String(key)),
   // Swaps one of today's quests for another (once a day): its id, like "d-catch".
   rerollQuest: (id) => rerollQuest(String(id)),
-  // A project's mascot, drawn on its cards (cosmetic).
-  setPartner: (project, id) => setShared(PARTNERS, { ...(shared(PARTNERS) ?? {}), [pid(project)]: dexId(id) }),
+  // A project's mascot, drawn on its cards (cosmetic): one of the caught Pokemon.
+  setPartner: (project, id) => setPartner(pid(project), dexId(id)),
   // Debug only: set POKEDEX_DEBUG=1 when starting the server.
   catch: (id) => {
     dexId(id);
@@ -109,12 +109,9 @@ const ACTIONS = {
     migrateProject(pid(name), pid(key));
     setShared(PROJECTS, { ...(shared(PROJECTS) ?? {}), [String(name)]: String(key) });
   },
-  // Default partners for projects that have none yet; a saved partner is never replaced.
-  savePartners: (missing) => {
-    const partners = shared(PARTNERS) ?? {};
-    const fresh = Object.fromEntries(Object.entries(missing ?? {}).map(([k, id]) => [pid(k), id]).filter(([k]) => partners[k] === undefined).map(([k, id]) => [k, defaultPartner(dexId(id))]));
-    if (Object.keys(fresh).length) setShared(PARTNERS, { ...partners, ...fresh });
-  },
+  // Mascots for projects that have none yet (a helper, or one of the caught Pokemon); a saved one is
+  // never replaced. The ids apps send are no longer used: older apps still send them.
+  savePartners: (missing) => assignPartners(Object.keys(missing ?? {}).map(pid)),
   // Another save joined into this one, once (see merge.js); `id` names it so a second try does nothing.
   // An app with nothing saved (keys missing or null) is only recorded, so it never merges later.
   merge: (id, theirs) => {
@@ -132,6 +129,7 @@ const ACTIONS = {
     migrateSave();
     hashSave();
     checkBadges();
+    fixPartners();
     return "merged";
   },
   // Progress brought over from another save: { [GAME|CAUGHT|PARTNERS]: value }. Keeps a backup.
@@ -143,6 +141,7 @@ const ACTIONS = {
     migrateSave();
     hashSave();
     checkBadges();
+    fixPartners();
     return keys;
   },
 };
@@ -256,7 +255,7 @@ export function startServer({ port = DEFAULT_PORT, log = console.log } = {}) {
   // owns, and may be running other rules. A save edited while the server was down (restored, copied in)
   // is upgraded, its project keys hashed, and it gets the badges it has earned. This runs before any
   // request is handled: those wait for the event loop.
-  locked(() => { migrateSave(); hashSave(); checkBadges(); });
+  locked(() => { migrateSave(); hashSave(); checkBadges(); fixPartners(); });
   writeJson(SERVER_FILE, { port: server.port, pid: process.pid });
   log(`pokedex server on http://127.0.0.1:${server.port}`);
   return {
