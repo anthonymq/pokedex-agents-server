@@ -61,7 +61,7 @@ It listens on `127.0.0.1:7151`, and only there.
 | finish work while a wild Pokemon waits | 15% of finished tasks bring a **wild Pokemon fit for your level** to the tall grass (up to 5, a day each). Every task you finish meanwhile weakens it. |
 | start in a new repo | The project gets a **mascot from your Pokedex**. While you have fewer Pokemon than projects, it's a **helper** caught on the spot (up to 5). |
 | keep you waiting | Answer a blocked agent within 2 minutes and its project's next task earns **+25% XP**. In hard mode, ignore it for 10 and its mascot faints. |
-| keep showing up | An **active-day streak**: 5 of every 7 days keeps it, so weekends are free. At 7 days new catches can be **shiny** (1 in 8), at 30 days 1 in 4. |
+| keep showing up | An **active-day streak**: 5 of every 7 days keeps it, so weekends are free. At 7 days wild encounters can be **shiny** (1 in 8), at 30 days 1 in 4. Classic and shiny wild catches count separately, even for species already registered. Both forms can join the same party, train independently, and evolve into their own form. |
 | take a holiday | **Rested XP**: each extra day off banks a day of your average XP, and XP counts double until it's spent. |
 
 <table>
@@ -117,7 +117,7 @@ Everything is plain HTTP and JSON on `127.0.0.1:7151`. Change the port with `POK
 | `POST /call` | `{ action, args, origin, session, at? }` returns `{ ok, value }` or `{ ok: false, error }` |
 | `POST /share` | `{ sprites? }` returns `{ ok, text, url, card, copied }`: a post for X, its card as a PNG (on the macOS clipboard when it can) |
 
-**Actions:** `taskFinished`, `subTaskFinished`, `result(project, kind)`, `unblocked`, `throwBall(ball, index)`, `runAway(index)`, `digest`, `setOption(key, value)`, `chooseStarter(id)`, `setParty(ids)`, `setLead(id)`, `claimGift(tr, id)`, `useItem(id, item)`, `rerollQuest(id)`, `seen(key)`, `setPartner`, `savePartners`, `resolveProject`, `release`, `setSort`, `merge`, `import`. `origin` (`"rex"`, `"herdr"`) and `session` are stored on the news a call causes, so the app that caused it can show it.
+**Actions:** `taskFinished`, `subTaskFinished`, `result(project, kind)`, `unblocked`, `throwBall(ball, index)`, `runAway(index)`, `digest`, `setOption(key, value)`, `chooseStarter(id)`, `setParty(keys)`, `setLead(key)`, `claimGift(tr, id)`, `useItem(key, item)`, `rerollQuest(id)`, `seen(key)`, `setPartner`, `savePartners`, `resolveProject`, `release`, `setSort`, `merge`, `import`. `origin` (`"rex"`, `"herdr"`) and `session` are stored on the news a call causes, so the app that caused it can show it.
 
 <details>
 <summary><b>The details apps rely on</b></summary>
@@ -128,7 +128,7 @@ Everything is plain HTTP and JSON on `127.0.0.1:7151`. Change the port with `POK
 - **Wild Pokemon** wait in the tall grass (`wild` in the save). `index` picks one, the oldest by default. A new one is news, never a popup: clients alert only when `shouldAlert()` allows it.
 - **`setOption`**: `alert` is `off`, `on` or `smart` (the default: only while no agent is busy); `hardMode` turns fainting on.
 - **Small news** (level-ups, items, quests) is marked `quiet`. `digest` sends one "Welcome back!" summary of it, as does the first turn after 2 hours away.
-- **XP belongs to the party** (`party`, up to 6, the first leads; `pokemon` holds each one's XP), not to projects. A project's entry in `pokedex.partners` is only its mascot. Before a starter is chosen (`chooseStarter`: 1, 4 or 7), XP waits in `bank`.
+- **XP belongs to the party** (`party`, up to 6, the first leads; `pokemon` holds each one's XP), not to projects. Both use a positive Kanto number for the classic member and its negative for the shiny member. `setParty`, `setLead` and `useItem` take those member keys; `useItem` returns the evolved member key. A project's entry in `pokedex.partners` is only its mascot and still uses the species number. Before a starter is chosen (`chooseStarter`: 1, 4 or 7), XP waits in `bank`.
 - **Mascots are caught Pokemon.** `savePartners(missing)` gives each project without one a helper (`helpers` in the save counts them, 5 at most) while the Pokedex holds fewer Pokemon than there are projects, else one of the caught Pokemon, the same one for a given project; the ids older apps send are ignored. `setPartner` refuses a Pokemon that isn't in the Pokedex. At start, and after a merge or an import, a mascot not in the Pokedex becomes a caught one.
 - **Wild Pokemon** come from `wildPool(g)`: the species whose `wildLevel(id)` (`WILD_MIN`, the lowest Red/Blue level of each base form, from PokeAPI's encounter data; an evolved form's evolution level) the party's highest level or the trainer level has reached, at least `WILD_FLOOR` (5). A caught evolved form gets the XP of that level.
 - **Levels:** a Pokemon's level *n* costs `4 × n²` XP (Lv 16 at 1,024, Lv 100 at 40,000). The trainer level is `floor(sqrt(lifetime XP / 40))`.

@@ -1,11 +1,12 @@
 // Pokedex gamification rules, shared by pokedex-agents, pokedex-console, pokedex-collection,
 // pokedex-trainer and pokedex-encounter. Mods can't import across folders, so each keeps a copy;
-// edit mods/pokedex-agents/game.js and run scripts/sync-game.sh (the repo checks the copies match).
+// edit the server's src/game.js and run scripts/sync-game.sh in the clients.
 // State lives in shared("pokedex.game"):
-// { party: [ids] (the first leads), pokemon: {id: xp}, lifetime, bank, gifts: {got, pending}, results: {project: [kinds]},
+// { party: [member keys] (the first leads), pokemon: {member key: xp}, lifetime, bank, gifts: {got, pending}, results: {project: [kinds]},
 //   seen: [keys], tasks, subtasks, evolutions, streak: {last, days, best, freezes, active}, badges: [ids], shiny: [ids],
-//   wild: [{id, at, balls, weak, project}] (the tall grass queue, oldest first), encounter: wild[0] | null,
-//   encounters: {seen, caught, fled}, recent: [{id, at}], bag: {item: n}, dex: {id: {at, project, how}},
+//   wild: [{id, at, balls, weak, project, shiny?}] (oldest first), encounter: wild[0] | null,
+//   encounters: {seen, caught, fled}, recent: [{id, at, shiny?}], bag: {item: n}, dex: {id: {at, project, how, shiny?}},
+//   captures: {classic: {id: count}, shiny: {id: count}},
 //   fainted: {project: true}, happy: {project: true}, quests: {day, week, d, w, daily, spare, weekly, rerolled},
 //   lastTurn, digest: {levels, items: {item: n}, quests}, version, rested, money, tutorial: [step ids] | null,
 //   gyms: {at, since, need, c, head} (the open gym), league: {at, week, c} | null (the Elite Four),
@@ -19,6 +20,10 @@ import { shared, setShared, notify, playSound, settings } from "herdr";
 import { POKEMON as DEX } from "./pokemon.js";
 
 export const nameOf = (id) => DEX[id - 1]?.name ?? `#${id}`;
+// Party keys keep ordinary Kanto numbers; the negative number identifies the shiny of that species.
+export const memberKey = (id, shiny = false) => shiny ? -id : id;
+export const memberName = (key) => `${key < 0 ? "Shiny " : ""}${nameOf(Math.abs(key))}`;
+const formOf = (key) => key < 0 ? "shiny" : "classic";
 // A project's short name: the label kept on this machine for a key in the save (a hash), else the
 // last path segment of a readable key.
 export const projectLabel = (key) => shared(LABELS)?.[key] ?? String(key).split(/[/\\]/).filter(Boolean).pop() ?? String(key);
@@ -164,26 +169,28 @@ const LEGEND_RATE = 0.35;
 export const MISSING_SHARE = 0.4; // share of encounters rolled from species not caught yet
 
 export function game() {
-  const g = shared(GAME) ?? {};
+  const raw = shared(GAME) ?? {};
+  const isNew = !Object.keys(raw).length;
+  const g = raw.version >= SAVE_VERSION ? raw : withPartyForms(withCaptureForms(raw, shared(CAUGHT) ?? []));
   return {
     party: g.party ?? [], pokemon: g.pokemon ?? {}, lifetime: g.lifetime ?? 0, bank: g.bank ?? 0,
     gifts: g.gifts ?? { got: [], pending: [] }, results: g.results ?? {},
     // A brand-new save has nothing to explain: the Phase 2 explainer is for migrated saves.
-    seen: g.seen ?? (Object.keys(g).length ? [] : ["phase2"]),
+    seen: g.seen ?? (isNew ? ["phase2"] : []),
     tasks: g.tasks ?? 0, subtasks: g.subtasks ?? 0, evolutions: g.evolutions ?? 0,
     streak: { last: null, days: 0, best: 0, freezes: 0, active: 0, ...g.streak },
-    badges: g.badges ?? [], shiny: g.shiny ?? [],
+    badges: g.badges ?? [], shiny: g.shiny ?? [], captures: g.captures,
     wild: g.wild ?? (g.encounter ? [g.encounter] : []), encounter: g.wild?.[0] ?? g.encounter ?? null,
     encounters: g.encounters ?? { seen: 0, caught: 0, fled: 0 }, recent: g.recent ?? [],
     bag: g.bag ?? {}, dex: g.dex ?? {}, fainted: g.fainted ?? {}, happy: g.happy ?? {}, quests: g.quests ?? null,
     lastTurn: g.lastTurn ?? null, digest: g.digest ?? blankDigest(), rested: g.rested ?? 0, money: g.money ?? 0,
     // Professor Oak's steps done so far; null once finished, and for saves from before the tutorial.
-    tutorial: g.tutorial !== undefined ? g.tutorial : Object.keys(g).length ? null : [],
+    tutorial: g.tutorial !== undefined ? g.tutorial : isNew ? [] : null,
     gyms: g.gyms ?? null, league: g.league ?? null, medals: g.medals ?? [], classic: g.classic ?? [],
     legends: g.legends ?? { run: 0, week: null, mew: false }, fame: g.fame ?? null,
     deliveries: g.deliveries ?? [], helpers: g.helpers ?? 0,
     // A save written before versioning is version 1; a brand-new one starts at the current version.
-    version: g.version ?? (Object.keys(g).length ? 1 : SAVE_VERSION), stats: g.stats ?? blankStats(),
+    version: g.version ?? (isNew ? SAVE_VERSION : 1), stats: g.stats ?? blankStats(),
   };
 }
 
@@ -198,10 +205,50 @@ export function game() {
 //           task counts become side medals, and the gyms start from Brock.
 //   6 -> 7: delivery dates (up to Giovanni's 40); credit retained stats and extend an open Earth gym
 //           without resetting its counters, date or Classic head start. Earned badges stay earned.
-export const SAVE_VERSION = 7;
+//   7 -> 8: register classic and shiny forms separately, crediting only documented wild captures.
+//   8 -> 9: party and XP keys distinguish classic and shiny. Existing XP stays on the form displayed.
+export const SAVE_VERSION = 9;
 // The rules' version: bump it with any change to what the rules compute, so an app whose copy of
 // this file is older or newer than the server's can say so (the server sends it with the state).
-export const RULES_VERSION = 8;
+export const RULES_VERSION = 11;
+
+// A recorded form may have zero wild captures (a starter, gift, evolution, or old entry without a
+// field log). Old saves only kept the first registration per species; repeated catches are unknowable.
+export function withCaptureForms(g, caught = []) {
+  if (g.captures) return g;
+  const captures = { classic: {}, shiny: {} };
+  const shiny = new Set(g.shiny ?? []);
+  const dex = { ...g.dex };
+  for (const id of caught) {
+    const isShiny = shiny.has(id);
+    const entry = dex[id];
+    captures[isShiny ? "shiny" : "classic"][id] = entry?.how === "wild" ? 1 : 0;
+    if (entry && isShiny) dex[id] = { ...entry, shiny: true };
+  }
+  return { ...g, captures, dex, recent: (g.recent ?? []).map(r => shiny.has(r.id) ? { ...r, shiny: true } : r) };
+}
+
+// Mascots identify a species, not a party member. Draw classic if registered, otherwise shiny.
+export function mascotShiny(id, g = shared(GAME)) {
+  return g?.captures
+    ? Object.hasOwn(g.captures.shiny, id) && !Object.hasOwn(g.captures.classic, id)
+    : Boolean(g?.shiny?.includes(id));
+}
+
+// Also used on each side before a save merge, so shared XP isn't added to the wrong form.
+export function withPartyForms(g) {
+  if (g.version >= 9) return g;
+  const { shinyAppearance, party, pokemon, ...rest } = g;
+  const keyOf = (key) => key > 0 && Object.hasOwn(g.captures.shiny, key)
+    ? memberKey(key, !Object.hasOwn(g.captures.classic, key) || shinyAppearance?.includes(key))
+    : key;
+  const trained = {};
+  for (const [id, xp] of Object.entries(pokemon ?? {})) {
+    const key = keyOf(+id);
+    trained[key] = Math.max(trained[key] ?? 0, xp);
+  }
+  return { ...rest, party: [...new Set((party ?? []).map(keyOf))], pokemon: trained };
+}
 const MIGRATIONS = {
   1: (g) => ({ ...g, stats: g.stats ?? blankStats() }),
   2: (g) => ({ ...g, wild: g.wild ?? (g.encounter ? [g.encounter] : []), fainted: {}, happy: g.happy ?? {} }),
@@ -221,6 +268,8 @@ const MIGRATIONS = {
     deliveries: Object.entries(g.stats?.days ?? {}).filter(([, d]) => d.merged > 0).map(([k]) => k).sort().slice(-40),
     gyms: g.gyms?.at === 7 ? { ...g.gyms, need: GYMS[7].options.map((parts) => parts.map((p) => p.min)) } : g.gyms,
   }),
+  7: (g) => withCaptureForms(g, shared(CAUGHT) ?? []),
+  8: (g) => withPartyForms(g),
 };
 // Writes the game; `encounter` mirrors the head of the queue for views that show one Pokemon.
 function put(g) {
@@ -290,7 +339,15 @@ function fromProjects(g) {
   const ids = [...new Set(Object.values(partners))];
   const caught = shared(CAUGHT) ?? [];
   const fresh = ids.filter((id) => !caught.includes(id));
-  if (fresh.length) setShared(CAUGHT, [...caught, ...fresh].sort((x, y) => x - y));
+  if (fresh.length) {
+    setShared(CAUGHT, [...caught, ...fresh].sort((x, y) => x - y));
+    // A merge may already have converted its form registries before adding these old mascots.
+    if (g.captures) {
+      const classic = { ...g.captures.classic };
+      for (const id of fresh) classic[id] ??= 0;
+      g = { ...g, captures: { ...g.captures, classic } };
+    }
+  }
   const at = Date.now();
   const dex = { ...(g.dex ?? {}), ...Object.fromEntries(fresh.map((id) => [id, { at, project: null, how: "partner" }])) };
   const party = Object.entries(pokemon).sort(([, x], [, y]) => y - x).map(([id]) => +id).slice(0, PARTY_MAX);
@@ -425,18 +482,33 @@ function gain(g, item, n = 1) {
   g.bag = { ...g.bag, [item]: (g.bag[item] ?? 0) + n };
 }
 
-// New catches go into the Pokedex, its entries and the recent list; each may be shiny on a long streak.
-// `how`: "met" (an agent opened in its project), "wild" or "evolved". Mutates g.
-function addCaught(g, ids, how = "met", project = null) {
+// Register the form once, count every successful wild capture, and keep the first field log for
+// the species. Starters, gifts and evolutions are registrations, not wild captures. Mutates g.
+function addCaught(g, id, how, project = null, shiny = false) {
   const caught = shared(CAUGHT) ?? [];
-  const fresh = ids.filter((id) => !caught.includes(id));
-  if (!fresh.length) return [];
-  for (const id of fresh) if (Math.random() < shinyChance(g) && !g.shiny.includes(id)) g.shiny = [...g.shiny, id];
-  const at = Date.now();
-  g.recent = [...fresh.map((id) => ({ id, at })), ...g.recent].slice(0, RECENT);
-  g.dex = { ...g.dex, ...Object.fromEntries(fresh.map((id) => [id, { at, project, how }])) };
-  setShared(CAUGHT, [...caught, ...fresh].sort((a, b) => a - b));
-  return fresh;
+  const form = shiny ? "shiny" : "classic";
+  const count = g.captures[form][id];
+  const owned = caught.includes(id);
+  if (count === undefined || how === "wild") {
+    g.captures = { ...g.captures, [form]: { ...g.captures[form], [id]: (count ?? 0) + Number(how === "wild") } };
+  }
+  if (count === undefined || !owned) {
+    const at = Date.now();
+    const entry = shiny ? { id, at, shiny } : { id, at };
+    g.recent = [entry, ...g.recent].slice(0, RECENT);
+    if (!g.dex[id]) g.dex = { ...g.dex, [id]: shiny ? { at, project, how, shiny } : { at, project, how } };
+  }
+  if (shiny) g.shiny = addOnce(g.shiny, id);
+  if (!owned) setShared(CAUGHT, [...caught, id].sort((a, b) => a - b));
+  return count === undefined || !owned;
+}
+
+function wildEncounter(g, id, project, staying = false) {
+  const encounter = { id, at: Date.now(), balls: BALLS, weak: 0, project };
+  if (staying) encounter.staying = true;
+  const chance = shinyChance(g);
+  if (chance && Math.random() < chance) encounter.shiny = true;
+  return encounter;
 }
 
 // `jingled`: an evolution already played its jingle in this save, so a badge earned with it stays quiet.
@@ -525,7 +597,7 @@ function advance(g, news) {
     return;
   }
   g.badges = addOnce(g.badges, "champion");
-  g.fame = { at: Date.now(), party: partyOf(g).map(({ id, level }) => ({ id, level, shiny: g.shiny.includes(id) })) };
+  g.fame = { at: Date.now(), party: partyOf(g).map(({ id, level, shiny }) => ({ id, level, shiny })) };
   news.push({ title: "You are the Champion!", body: "Your team enters the Hall of Fame." });
   summon(g, 150, "A presence answers the new Champion...");
 }
@@ -550,7 +622,7 @@ export function gymView(g0 = game(), now = new Date()) {
 // A legendary from a milestone waits at the front of the tall grass, even when it's full. Mutates g.
 function summon(g, id, body) {
   if ((shared(CAUGHT) ?? []).includes(id) || g.wild.some((e) => e.id === id)) return;
-  g.wild = [{ id, at: Date.now(), balls: BALLS, weak: 0, project: null, staying: true }, ...g.wild];
+  g.wild = [wildEncounter(g, id, null, true), ...g.wild];
   g.encounters = { ...g.encounters, seen: g.encounters.seen + 1 };
   tally(g, "seen");
   notify({ title: `${nameOf(id)} appeared!`, body: `${body} It waits in the tall grass and won't flee.`, level: "success", icon: `mods/pokedex-agents/pokemon/${id}.png`, action: { name: "mod.open", args: { name: "pokedex-encounter" } } });
@@ -742,8 +814,9 @@ const addOnce = (list, v) => (v && !list.includes(v) ? [...list, v] : list);
 // Catches from outside the rules (the debug catch action) go through here, for shinies and badges.
 export function recordCatches(ids, project = null) {
   const g = game();
-  const fresh = addCaught(g, ids, "met", project);
-  if (fresh.length) save(g);
+  let fresh = false;
+  for (const id of ids) if (addCaught(g, id, "met", project)) fresh = true;
+  if (fresh) save(g);
 }
 
 // Moves a project's mascot to a new key (a space renamed, or the key scheme changing).
@@ -762,41 +835,49 @@ export function migrateProject(from, to) {
 export const PARTY_MAX = 6;
 export const DAYCARE = 0.25;
 export const STARTERS = [1, 4, 7];
-export const partyOf = (g = game()) => g.party.map((id) => ({ id, xp: g.pokemon[id] ?? 0, level: levelOf(g.pokemon[id]) }));
+export const partyOf = (g = game()) => g.party.map((key) => {
+  const xp = g.pokemon[key] ?? 0;
+  return { key, id: Math.abs(key), shiny: key < 0, xp, level: levelOf(xp) };
+});
 export const lead = (g = game()) => g.party[0] ?? null;
 
-// A party member changes form, keeping its XP: it joins the Pokedex, counts for badges and quests,
-// and plays the jingle. Projects showing it as their mascot show the new form. Mutates g.
+// A party member evolves without changing its variant or losing XP. Only projects showing the
+// evolving variant as their mascot follow it. Returns the new member key. Mutates g.
 function evolve(g, from, to, detail) {
+  const id = Math.abs(from);
+  const shiny = from < 0;
+  const next = memberKey(to, shiny);
   g.evolutions += 1;
   const { [from]: xp, ...rest } = g.pokemon;
-  g.pokemon = { ...rest, [to]: Math.max(xp ?? 0, rest[to] ?? 0) };
-  g.party = [...new Set(g.party.map((id) => (id === from ? to : id)))];
+  g.pokemon = { ...rest, [next]: Math.max(xp ?? 0, rest[next] ?? 0) };
+  g.party = [...new Set(g.party.map((key) => key === from ? next : key))];
   const partners = shared(PARTNERS) ?? {};
-  if (Object.values(partners).includes(from)) {
-    setShared(PARTNERS, Object.fromEntries(Object.entries(partners).map(([k, id]) => [k, id === from ? to : id])));
+  if (Object.values(partners).includes(id) && shiny === mascotShiny(id, g)) {
+    setShared(PARTNERS, Object.fromEntries(Object.entries(partners).map(([k, pet]) => [k, pet === id ? to : pet])));
   }
-  addCaught(g, [to], "evolved", null);
+  addCaught(g, to, "evolved", null, shiny);
   bump(g, (c) => { c.evolutions += 1; });
   jingle("evolve");
-  notify({ title: `What? ${nameOf(from)} is evolving!`, body: `${nameOf(from)} became ${nameOf(to)}${detail}.`, level: "success", icon: `mods/pokedex-agents/pokemon/${to}.png` });
+  notify({ title: `What? ${memberName(from)} is evolving!`, body: `${memberName(from)} became ${memberName(next)}${detail}.`, level: "success", icon: `mods/pokedex-agents/pokemon/${shiny ? "shiny/" : ""}${to}.png` });
+  return next;
 }
 
 // XP to one Pokemon, with level-up and evolution news. Mutates g; true when it evolved.
-function grow(g, id, amount) {
-  const before = levelOf(g.pokemon[id]);
-  g.pokemon = { ...g.pokemon, [id]: (g.pokemon[id] ?? 0) + amount };
-  const after = levelOf(g.pokemon[id]);
+function grow(g, key, amount) {
+  const id = Math.abs(key);
+  const before = levelOf(g.pokemon[key]);
+  g.pokemon = { ...g.pokemon, [key]: (g.pokemon[key] ?? 0) + amount };
+  const after = levelOf(g.pokemon[key]);
   // Evolve as many stages as the new level allows.
   let to = id;
   while (EVOLVE[to] && after >= EVOLVE[to][1]) to = EVOLVE[to][0];
   if (to !== id) {
-    evolve(g, id, to, ` (Lv ${after})`);
+    evolve(g, key, to, ` (Lv ${after})`);
     return true;
   }
   if (after > before) remember(g, "levels");
   if (Math.floor(after / LEVEL_NEWS_EVERY) > Math.floor(before / LEVEL_NEWS_EVERY)) {
-    notify({ title: `${nameOf(id)} reached Lv ${after}!`, body: id === g.party[0] ? "Your lead partner" : "Day Care", level: "info", icon: `mods/pokedex-agents/pokemon/${id}.png`, quiet: true });
+    notify({ title: `${memberName(key)} reached Lv ${after}!`, body: key === g.party[0] ? "Your lead partner" : "Day Care", level: "info", icon: `mods/pokedex-agents/pokemon/${key < 0 ? "shiny/" : ""}${id}.png`, quiet: true });
   }
   return false;
 }
@@ -827,7 +908,7 @@ export function chooseStarter(id) {
   const g = game();
   if (g.party.length) throw new Error("the starter is already chosen");
   if (!STARTERS.includes(id)) throw new Error("the starter is Bulbasaur (1), Charmander (4) or Squirtle (7)");
-  addCaught(g, [id], "starter", null);
+  addCaught(g, id, "starter");
   g.party = [id];
   const bank = g.bank;
   g.bank = 0;
@@ -836,20 +917,20 @@ export function chooseStarter(id) {
   return id;
 }
 
-// A new party, in order (the first leads): 1 to PARTY_MAX different Pokemon from the Pokedex.
-export function setParty(ids) {
+// A new party, in order (the first leads): 1 to PARTY_MAX different registered forms.
+export function setParty(keys) {
+  if (!Array.isArray(keys) || !keys.length || keys.length > PARTY_MAX || new Set(keys).size !== keys.length) throw new Error(`a party is 1 to ${PARTY_MAX} different Pokemon`);
   const caught = shared(CAUGHT) ?? [];
-  if (!Array.isArray(ids) || !ids.length || ids.length > PARTY_MAX || new Set(ids).size !== ids.length) throw new Error(`a party is 1 to ${PARTY_MAX} different Pokemon`);
-  const missing = ids.find((id) => !caught.includes(id));
-  if (missing) throw new Error(`${nameOf(missing)} isn't in your Pokedex`);
   const g = game();
-  if (g.party.length && g.party[0] !== ids[0]) learn(g, "lead");
-  g.party = ids;
+  const missing = keys.find((key) => !caught.includes(Math.abs(key)) || !Object.hasOwn(g.captures[formOf(key)], Math.abs(key)));
+  if (missing !== undefined) throw new Error(`${memberName(missing)} isn't in your Pokedex`);
+  if (g.party.length && g.party[0] !== keys[0]) learn(g, "lead");
+  g.party = keys;
   put(g);
-  return ids;
+  return keys;
 }
 // Puts a Pokemon from the Pokedex at the head of the party (the previous lead stays in it, room allowing).
-export const setLead = (id) => setParty([id, ...game().party.filter((x) => x !== id)].slice(0, PARTY_MAX));
+export const setLead = (key) => setParty([key, ...game().party.filter((x) => x !== key)].slice(0, PARTY_MAX));
 
 // Marks a one-time screen ("phase2": the New Pokedex explainer) as seen. "trainer": the trainer card
 // opened, a tutorial step.
@@ -911,7 +992,7 @@ function gifts(g) {
       notify({ title: `Trainer Lv ${gift.tr}: a gift is waiting!`, body: `Choose ${gift.ids.map(nameOf).join(" or ")}.`, level: "success" });
     } else {
       g.gifts = { ...g.gifts, got: [...g.gifts.got, gift.tr] };
-      addCaught(g, gift.ids, "gift", null);
+      addCaught(g, gift.ids[0], "gift");
       notify({ title: `Trainer Lv ${gift.tr}: you received ${nameOf(gift.ids[0])}!`, body: "A gift for your progress.", level: "success", icon: `mods/pokedex-agents/pokemon/${gift.ids[0]}.png` });
     }
   }
@@ -923,25 +1004,25 @@ export function claimGift(tr, id) {
   if (!gift || !g.gifts.pending.includes(tr)) throw new Error("no gift waiting at that trainer level");
   if (!gift.ids.includes(id)) throw new Error(`choose ${gift.ids.map(nameOf).join(" or ")}`);
   g.gifts = { got: [...g.gifts.got, tr], pending: g.gifts.pending.filter((x) => x !== tr) };
-  addCaught(g, [id], "gift", null);
+  addCaught(g, id, "gift");
   save(g);
   return id;
 }
 
 // The items a Pokemon can evolve with, and how many of each the bag holds.
-export function itemsFor(id, g = game()) {
-  return Object.entries(ITEM_EVOLVE[id] ?? {}).map(([item, to]) => ({ item, to, have: g.bag[item] ?? 0 }));
+export function itemsFor(key, g = game()) {
+  return Object.entries(ITEM_EVOLVE[Math.abs(key)] ?? {}).map(([item, to]) => ({ item, to, have: g.bag[item] ?? 0 }));
 }
 
 // Uses a stone or Link Cable on a party member. Returns the new Pokemon, or null when it can't.
-export function useItem(id, item) {
+export function useItem(key, item) {
   const g = game();
-  const to = ITEM_EVOLVE[id]?.[item];
-  if (!g.party.includes(id) || !to || !(g.bag[item] > 0)) return null;
+  const to = ITEM_EVOLVE[Math.abs(key)]?.[item];
+  if (!g.party.includes(key) || !to || !(g.bag[item] > 0)) return null;
   g.bag = { ...g.bag, [item]: g.bag[item] - 1 };
-  evolve(g, id, to, ` with a ${ITEMS[item].name}`);
+  const next = evolve(g, key, to, ` with a ${ITEMS[item].name}`);
   save(g, true);
-  return to;
+  return next;
 }
 
 // --- Results: what a turn produced, reported by the client after it. Each kind pays once per turn
@@ -1007,7 +1088,7 @@ export function assignPartners(projects) {
       const fresh = pool.filter((id) => !caught.includes(id));
       const from = fresh.length ? fresh : pool;
       const id = from[Math.floor(Math.random() * from.length)];
-      addCaught(g, [id], "gift", project);
+      addCaught(g, id, "gift", project);
       g.helpers += 1;
       partners[project] = id;
       gifted = true;
@@ -1075,7 +1156,7 @@ export function spawnWild(id) {
     const oldest = g.wild.reduce((index, e, i) => !e.staying && (index < 0 || e.at < g.wild[index].at) ? i : index, -1);
     if (oldest >= 0) leave(g, oldest, "left");
   }
-  g.wild = [{ id, at: Date.now(), balls: BALLS, weak: 0, project: null }, ...g.wild];
+  g.wild = [wildEncounter(g, id, null), ...g.wild];
   g.encounters = { ...g.encounters, seen: g.encounters.seen + 1 };
   tally(g, "seen");
   save(g);
@@ -1160,7 +1241,7 @@ export function finishTask(project, partnerId, ms, app = null, branch = null) {
   g.wild = g.wild.map((e) => ({ ...e, weak: Math.min(3, (e.weak ?? 0) + 1) }));
   if (g.wild.length < WILD_MAX && Math.random() < ENCOUNTER_CHANCE) {
     const wild = wildId(g);
-    g.wild = [...g.wild, { id: wild, at: Date.now(), balls: BALLS, weak: 0, project }];
+    g.wild = [...g.wild, wildEncounter(g, wild, project)];
     g.encounters = { ...g.encounters, seen: g.encounters.seen + 1 };
     tally(g, "seen");
     notify({ title: `A wild ${nameOf(wild)} appeared!`, body: `It's waiting in the tall grass (${g.wild.length}/${WILD_MAX}).`, level: "info", icon: `mods/pokedex-agents/pokemon/${wild}.png`, action: { name: "mod.open", args: { name: "pokedex-encounter" } } });
@@ -1193,9 +1274,12 @@ export function throwBall(ball = "poke", index = 0) {
   const after = free ? { ...e, balls: e.balls - 1 } : e;
   if (!free) g.bag = { ...g.bag, [ball]: g.bag[ball] - 1 };
   if (Math.random() < throwRate(e, ball)) {
-    addCaught(g, [e.id], "wild", e.project ?? null);
-    // An evolved form is caught at the level it evolves at, never lower than it already was.
-    if (EVOLVED_FROM[e.id]) g.pokemon = { ...g.pokemon, [e.id]: Math.max(g.pokemon[e.id] ?? 0, 4 * wildLevel(e.id) ** 2) };
+    addCaught(g, e.id, "wild", e.project ?? null, e.shiny === true);
+    // Apply the wild evolution level to the caught form only, never lowering existing XP.
+    if (EVOLVED_FROM[e.id]) {
+      const key = memberKey(e.id, e.shiny === true);
+      g.pokemon = { ...g.pokemon, [key]: Math.max(g.pokemon[key] ?? 0, 4 * wildLevel(e.id) ** 2) };
+    }
     leave(g, index, "caught");
     bump(g, (c) => { c.catches += 1; });
     learn(g, "catch");

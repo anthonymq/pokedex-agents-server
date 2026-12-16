@@ -1,6 +1,6 @@
 // Two saves made one: the server's and another app's (Herdr's shared.json), each earned on its
 // own agents. Counts add up, sets join, and for a choice both made (a partner) `theirs` wins.
-import { GAME, CAUGHT, PARTNERS, PROJECTS, GYMS } from "./game.js";
+import { GAME, CAUGHT, PARTNERS, PROJECTS, GYMS, withCaptureForms, withPartyForms } from "./game.js";
 
 const sumBy = (a = {}, b = {}) => {
   const out = { ...a };
@@ -18,8 +18,6 @@ function mergeStats(a, b) {
 }
 
 function mergeGame(a, b) {
-  a ??= {};
-  b ??= {};
   const sa = a.streak ?? { last: null, days: 0, best: 0 }, sb = b.streak ?? { last: null, days: 0, best: 0 };
   const later = (sb.last ?? "") > (sa.last ?? "") ? sb : sa;
   // The earlier of two entries for the same Pokemon is when it was really first caught.
@@ -52,6 +50,10 @@ function mergeGame(a, b) {
       ? { ...gymOwner.gyms, need: GYMS[7].options.map((parts) => parts.map((p) => p.min)) }
       : gymOwner.gyms,
     shiny: union(a.shiny, b.shiny),
+    captures: {
+      classic: sumBy(a.captures.classic, b.captures.classic),
+      shiny: sumBy(a.captures.shiny, b.captures.shiny),
+    },
     encounter: null,
     wild: [],
     happy: {},
@@ -69,8 +71,9 @@ function mergeGame(a, b) {
 
 // `mine` and `theirs` hold the save keys (GAME, CAUGHT, PARTNERS, PROJECTS); returns the merged ones.
 export function mergeSaves(mine, theirs) {
+  const formsOf = (save) => withPartyForms(withCaptureForms(save[GAME] ?? {}, save[CAUGHT]));
   return {
-    [GAME]: mergeGame(mine[GAME], theirs[GAME]),
+    [GAME]: mergeGame(formsOf(mine), formsOf(theirs)),
     [CAUGHT]: union(mine[CAUGHT], theirs[CAUGHT]).sort((x, y) => x - y),
     [PARTNERS]: { ...(mine[PARTNERS] ?? {}), ...(theirs[PARTNERS] ?? {}) },
     [PROJECTS]: { ...(mine[PROJECTS] ?? {}), ...(theirs[PROJECTS] ?? {}) },

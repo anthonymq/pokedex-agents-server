@@ -201,6 +201,24 @@ test("a thrown ball plays the encounter on the server and returns the outcome", 
   expect(shared(CAUGHT)).toContain(143);
 });
 
+test("party actions validate forms and persist both variants with their own XP", async () => {
+  setShared(CAUGHT, [4, 10, 25]);
+  setShared(GAME, {
+    party: [4], pokemon: { 25: 256, "-25": 16 }, bag: { thunder: 1 }, shiny: [25],
+    captures: { classic: { 4: 0, 10: 8 }, shiny: { 25: 1 } },
+  });
+  expect(await call("setLead", -10)).toEqual({ ok: false, error: "Shiny Caterpie isn't in your Pokedex" });
+  expect(await call("setLead", 25)).toEqual({ ok: false, error: "Pikachu isn't in your Pokedex" });
+  setShared(GAME, { ...shared(GAME), captures: { classic: { 4: 0, 10: 8, 25: 1 }, shiny: { 25: 1 } } });
+  expect(await call("setParty", [25, -25])).toEqual({ ok: true, value: [25, -25] });
+  expect(await call("setLead", -25)).toEqual({ ok: true, value: [-25, 25] });
+  expect(await call("useItem", -25, "thunder")).toEqual({ ok: true, value: -26 });
+  expect(JSON.parse(saveFile())[GAME]).toMatchObject({
+    party: [-26, 25], pokemon: { 25: 256, "-26": 16 },
+    captures: { classic: { 25: 1 }, shiny: { 25: 1, 26: 0 } },
+  });
+});
+
 test("a merge awards the medals the joined progress has earned", async () => {
   setShared(GAME, { tasks: 40, badges: [] });
   setShared("pokedex.merged", []);
