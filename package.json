@@ -5,6 +5,6 @@
   "type": "module",
   "private": true,
   "bin": { "pokedex-agents-server": "bin/pokedex-agents-server.js" },
-  "scripts": { "start": "bun bin/pokedex-agents-server.js", "test": "bun test" },
+  "scripts": { "start": "bun bin/pokedex-agents-server.js", "test": "bun test --isolate" },
   "license": "Apache-2.0"
 }

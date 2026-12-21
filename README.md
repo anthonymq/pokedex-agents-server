@@ -172,10 +172,10 @@ The numbers aren't vibes. `bun scripts/simulate.js` plays the rules for three pe
 ## Develop
 
 ```sh
-bun test
+bun run test
 ```
 
-The tests start a server on a free port with its state in a temp folder, so they never touch your save. For your own experiments do the same: start an isolated server with `POKEDEX_STATE=<tmp dir> POKEDEX_PORT=7199` set in the shell that runs it.
+The tests start a server on a free port with its state in a temp folder, so they never touch your save. `bun run test` runs each test file in isolation (`bun test --isolate`): the game tests replace the `herdr` module for the whole process, and in a shared process the server tests would pick that up, or a store opened on the default folder, depending on the order the files load in. For your own experiments do the same: start an isolated server with `POKEDEX_STATE=<tmp dir> POKEDEX_PORT=7199` set in the shell that runs it.
 
 | File | |
 | --- | --- |
