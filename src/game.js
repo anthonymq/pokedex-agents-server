@@ -210,7 +210,7 @@ export function game() {
 export const SAVE_VERSION = 9;
 // The rules' version: bump it with any change to what the rules compute, so an app whose copy of
 // this file is older or newer than the server's can say so (the server sends it with the state).
-export const RULES_VERSION = 11;
+export const RULES_VERSION = 12;
 
 // A recorded form may have zero wild captures (a starter, gift, evolution, or old entry without a
 // field log). Old saves only kept the first registration per species; repeated catches are unknowable.
@@ -252,7 +252,7 @@ export function withPartyForms(g) {
 const MIGRATIONS = {
   1: (g) => ({ ...g, stats: g.stats ?? blankStats() }),
   2: (g) => ({ ...g, wild: g.wild ?? (g.encounter ? [g.encounter] : []), fainted: {}, happy: g.happy ?? {} }),
-  3: (g) => fromProjects(g),
+  3: (g, save) => fromProjects(g, save),
   4: (g) => {
     const active = Object.values(g.stats?.days ?? {}).filter((d) => d.turns > 0).length;
     const streak = { last: null, days: 0, best: 0, ...g.streak, freezes: Math.min(FREEZE_MAX, Math.floor(active / FREEZE_EVERY)), active };
@@ -268,7 +268,7 @@ const MIGRATIONS = {
     deliveries: Object.entries(g.stats?.days ?? {}).filter(([, d]) => d.merged > 0).map(([k]) => k).sort().slice(-40),
     gyms: g.gyms?.at === 7 ? { ...g.gyms, need: GYMS[7].options.map((parts) => parts.map((p) => p.min)) } : g.gyms,
   }),
-  7: (g) => withCaptureForms(g, shared(CAUGHT) ?? []),
+  7: (g, save) => withCaptureForms(g, save[CAUGHT] ?? []),
   8: (g) => withPartyForms(g),
 };
 // Writes the game; `encounter` mirrors the head of the queue for views that show one Pokemon.
@@ -314,33 +314,43 @@ export function digest(g0 = null) {
   notify({ title: "Welcome back!", body: `${parts.join(" | ")}.`, level: "info" });
   return parts;
 }
-// Upgrades the save to SAVE_VERSION. Returns the version it now has.
+// `save` ({ [GAME], [CAUGHT], [PARTNERS] }) upgraded to SAVE_VERSION, as a new object: the live save, or
+// another app's before a merge.
+export function upgradeSave(save) {
+  if (!save[GAME]) return save;
+  const next = { ...save };
+  let v = save[GAME].version ?? 1;
+  while (v < SAVE_VERSION) next[GAME] = { ...MIGRATIONS[v](next[GAME], next), version: ++v };
+  return next;
+}
+// Upgrades the live save to SAVE_VERSION. Returns the version it now has.
 export function migrateSave() {
   const raw = shared(GAME);
   if (!raw) return SAVE_VERSION;
-  let g = raw, v = raw.version ?? 1;
-  if (v >= SAVE_VERSION) return v;
-  while (v < SAVE_VERSION) g = { ...MIGRATIONS[v](g), version: ++v };
-  setShared(GAME, g);
-  return v;
+  if ((raw.version ?? 1) >= SAVE_VERSION) return raw.version;
+  const save = { [GAME]: raw, [CAUGHT]: shared(CAUGHT), [PARTNERS]: shared(PARTNERS) };
+  const next = upgradeSave(save);
+  if (next[CAUGHT] !== save[CAUGHT]) setShared(CAUGHT, next[CAUGHT]);
+  setShared(GAME, next[GAME]);
+  return next[GAME].version;
 }
 
 // Per-project partners become one party. Every partner joins the Pokedex and keeps its project's XP
 // (summed when several projects share one); the six with the most XP form the party, the top one
 // leading; lifetime XP is the sum, so the trainer level carries over (its gifts come with the next
-// XP). Partners stay as mascots.
-function fromProjects(g) {
-  const partners = shared(PARTNERS) ?? {};
+// XP). Partners stay as mascots. Adds the partners to `save`'s Pokedex.
+function fromProjects(g, save) {
+  const partners = save[PARTNERS] ?? {};
   const pokemon = { ...(g.pokemon ?? {}) };
   for (const [project, xp] of Object.entries(g.xp ?? {})) {
     const id = partners[project];
     if (id) pokemon[id] = (pokemon[id] ?? 0) + xp;
   }
   const ids = [...new Set(Object.values(partners))];
-  const caught = shared(CAUGHT) ?? [];
+  const caught = save[CAUGHT] ?? [];
   const fresh = ids.filter((id) => !caught.includes(id));
   if (fresh.length) {
-    setShared(CAUGHT, [...caught, ...fresh].sort((x, y) => x - y));
+    save[CAUGHT] = [...caught, ...fresh].sort((x, y) => x - y);
     // A merge may already have converted its form registries before adding these old mascots.
     if (g.captures) {
       const classic = { ...g.captures.classic };
@@ -476,7 +486,9 @@ export const catchRate = (id) => LEGENDARY.includes(id) ? 0.03 : FINAL.has(id) ?
 // One throw's odds: the ball's bonus, and +25% for each task finished while the Pokemon waited (up to 3).
 // A legendary earned from a milestone (`staying`) is as easy as a final form.
 export const throwRate = (e, ball = "poke") => Math.min(1, (e.staying ? LEGEND_RATE : catchRate(e.id)) * (ITEMS[ball]?.bonus ?? 1) * (1 + 0.25 * (e.weak ?? 0)));
-const expired = (e, now = Date.now()) => !e.staying && now - e.at > ENCOUNTER_MS;
+// Whether a wild Pokemon waited too long. The apps filter the queue with it too: a position they send is
+// the server's only if both leave out the same ones.
+export const expired = (e, now = Date.now()) => !e.staying && now - e.at > ENCOUNTER_MS;
 
 function gain(g, item, n = 1) {
   g.bag = { ...g.bag, [item]: (g.bag[item] ?? 0) + n };
@@ -735,11 +747,16 @@ function planWeek(g, wk) {
   const { base, ...q } = fits[hash(wk) % fits.length];
   return q;
 }
+// A report may be this many days late (the server refuses older ones).
+export const LATE_DAYS = 3;
 const blankCount = () => ({ tasks: 0, projects: [], agents: [], branches: [], catches: 0, fast: 0, long: 0, evolutions: 0, tiers: {} });
-// This period's quests and counters, fresh when the day or week turned. Mutates g.
+// This period's quests and counters, fresh when the day or week turned. A late report runs on its own past
+// day: the quests of a newer day stay (see bump). A day further ahead than that came from a wrong clock.
+// Mutates g.
 function questState(g, now = new Date()) {
   const q = g.quests ?? {};
   const k = day(now), wk = week(now);
+  if (q.daily && q.day > k && q.day <= addDays(k, LATE_DAYS)) return (g.quests = { ...q, d: { ...q.d }, w: { ...q.w } });
   const today = q.day === k && q.daily ? { daily: q.daily, spare: q.spare ?? [], rerolled: !!q.rerolled } : (() => {
     const plan = planDay(g, k);
     return { daily: plan.slice(0, 3), spare: plan.slice(3), rerolled: false };
@@ -766,12 +783,16 @@ export function quests(g = game(), now = new Date()) {
   };
   return [...q.daily.map((x) => view(x, q.d, false)), view(q.weekly, q.w, true)];
 }
-// Counts something toward both periods' quests and pays every tier it reaches. Mutates g.
+// Counts something toward both periods' quests and pays every tier it reaches. A late report's day is over,
+// and its quests with it: it counts only toward the week's, when that is still the same week. Returns the
+// day's counters. Mutates g.
 function bump(g, fn) {
-  const q = questState(g);
-  fn(q.d);
-  fn(q.w);
-  for (const [x, c, weekly] of [...q.daily.map((x) => [x, q.d, false]), [q.weekly, q.w, true]]) {
+  const q = questState(g), now = new Date();
+  const d = q.day === day(now) ? q.d : blankCount();
+  const periods = [...(d === q.d ? q.daily.map((x) => [x, d, false]) : []), ...(q.week === week(now) ? [[q.weekly, q.w, true]] : [])];
+  fn(d);
+  if (q.week === week(now)) fn(q.w);
+  for (const [x, c, weekly] of periods) {
     const def = questDef(x.id), n = def.n(c);
     let tier = c.tiers[x.id] ?? 0;
     for (; tier < 3 && n >= x.need[tier]; tier++) {
@@ -789,6 +810,7 @@ function bump(g, fn) {
     }
     c.tiers = { ...c.tiers, [x.id]: tier };
   }
+  return d;
 }
 // Swaps one of today's quests (not the task one, nor one that already paid) for another that fits:
 // once a day.
@@ -817,6 +839,19 @@ export function recordCatches(ids, project = null) {
   let fresh = false;
   for (const id of ids) if (addCaught(g, id, "met", project)) fresh = true;
   if (fresh) save(g);
+}
+
+// Lets a species go: it leaves the Pokedex, the party and the projects it was the mascot of. Its XP and
+// catch counts are kept for the day it's caught again.
+export function release(id) {
+  const caught = shared(CAUGHT) ?? [];
+  if (!caught.includes(id)) return;
+  const g = game();
+  const party = g.party.filter((key) => Math.abs(key) !== id);
+  if (g.party.length && !party.length) throw new Error(`${nameOf(id)} is your whole party: add another Pokemon first`);
+  setShared(CAUGHT, caught.filter((n) => n !== id));
+  if (party.length !== g.party.length) put({ ...g, party });
+  fixPartners();
 }
 
 // Moves a project's mascot to a new key (a space renamed, or the key scheme changing).
@@ -1225,14 +1260,14 @@ export function finishTask(project, partnerId, ms, app = null, branch = null) {
     if (Math.floor(g.streak.days / 7) > weeks) gain(g, "ultra");
   }
 
-  bump(g, (c) => {
+  const counts = bump(g, (c) => {
     c.tasks += 1;
     c.projects = addOnce(c.projects, project);
     c.agents = addOnce(c.agents, app);
     c.branches = addOnce(c.branches, branch ? `${project}\n${branch}` : null);
     if (ms >= 10 * 60000) c.long += 1;
   });
-  tally(g, "variety", variety(g.quests.d), true);
+  tally(g, "variety", variety(counts), true);
 
   // The tall grass: old Pokemon flee, the rest wear down with the work done while they wait, and a
   // new one may join while there's room. A new one is news, but never opens anything by itself:

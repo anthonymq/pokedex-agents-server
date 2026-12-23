@@ -515,6 +515,30 @@ describe("quests and ranks", () => {
     expect(() => G.rerollQuest(G.quests()[1].id)).toThrow();
   });
 
+  test("a late report counts for its own day: today's quests keep their progress and never pay twice", () => {
+    withParty([4]);
+    const finish = () => G.finishTask("p", 4, 60000, "claude");
+    onDays([13], () => { for (let i = 0; i < 5; i++) finish(); }); // a Wednesday
+    const { quests, bag, money } = G.game();
+    expect(quests.d.tiers.tasks).toBe(3);
+    onDays([12], finish);
+    const g = G.game();
+    expect(g.quests).toMatchObject({ day: "2027-01-13", daily: quests.daily, d: quests.d, w: { tasks: 6 } });
+    expect(g.stats.days["2027-01-12"]).toMatchObject({ turns: 1, variety: 1, quests: 0 });
+    onDays([13], finish);
+    expect(G.game().quests.d).toMatchObject({ tasks: 6, tiers: { tasks: 3 } });
+    expect(G.game().money).toBe(money);
+    expect(G.game().bag.ultra).toBe(bag.ultra);
+    // From the week before, it leaves this week's quest alone too.
+    onDays([18], finish);
+    onDays([17], finish);
+    expect(G.game().quests).toMatchObject({ day: "2027-01-18", week: "2027-01-18", w: { tasks: 1 }, d: { tasks: 1 } });
+    // A day much further ahead came from a wrong clock: the quests start over.
+    onDays([5], finish);
+    expect(G.game().quests).toMatchObject({ day: "2027-01-05", d: { tasks: 1 } });
+    setSystemTime();
+  });
+
   test("task counts are side medals, never badges", () => {
     withParty([1], {}, { tasks: 49 });
     G.finishTask("p", 1, 0);

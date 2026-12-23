@@ -7,8 +7,8 @@ import path from "node:path";
 process.env.POKEDEX_STATE = fs.mkdtempSync(path.join(os.tmpdir(), "pokedex-server-"));
 process.env.POKEDEX_NO_CLIPBOARD = "1";
 const { startServer } = await import("../src/server.js");
-const { setShared, shared } = await import("../src/store.js");
-const { GAME, CAUGHT, PARTNERS, BALLS, WILD_MAX } = await import("../src/game.js");
+const { setShared, shared, notes } = await import("../src/store.js");
+const { GAME, CAUGHT, PARTNERS, BALLS, WILD_MAX, SAVE_VERSION } = await import("../src/game.js");
 
 let server, base;
 beforeAll(() => {
@@ -282,5 +282,104 @@ test("/ws sends the state on open, then again after a change", async () => {
   await new Promise((r) => (ws.readyState === 1 ? r() : (ws.onopen = r)));
   await call("setSort", "priority");
   expect((await until((s) => s.shared["agents.sort"] === "priority")).shared["agents.sort"]).toBe("priority");
+  ws.close();
+});
+
+test("a merge upgrades an old app's save first: its XP, party and Classic badges come along", async () => {
+  setShared(GAME, { version: SAVE_VERSION, tasks: 2, party: [], pokemon: {}, bank: 30, lifetime: 30, captures: { classic: {}, shiny: {} }, gyms: { at: 0, since: "2027-01-01", need: [[5]], c: {}, head: false } });
+  setShared(CAUGHT, []);
+  setShared(PARTNERS, {});
+  setShared("pokedex.merged", []);
+  // What pokemon-herdr saved before this server existed: no version, XP per project.
+  const old = { [GAME]: { xp: { "/a": 9000, "/b": 3000 }, tasks: 400, badges: ["boulder"] }, [CAUGHT]: [25], [PARTNERS]: { "/a": 6, "/b": 25 } };
+  expect(await call("merge", "herdr", old)).toEqual({ ok: true, value: "merged" });
+  expect(shared(GAME)).toMatchObject({ version: SAVE_VERSION, tasks: 402, lifetime: 12030, bank: 0, party: [6, 25], pokemon: { 6: 9030, 25: 3000 }, badges: [], classic: ["boulder"], gyms: { at: 0, head: true } });
+  expect(shared(CAUGHT)).toEqual([6, 25]);
+});
+
+test("a merge keeps the legendaries still waiting, on either side, and drops one already caught", async () => {
+  const waiting = (id) => ({ id, at: 1, balls: 3, weak: 0, project: null, staying: true });
+  const save = (wild, legends) => ({ version: SAVE_VERSION, wild, legends, captures: { classic: {}, shiny: {} } });
+  setShared(GAME, save([waiting(151), waiting(144), { id: 16, at: Date.now(), balls: 3 }], { run: 0, week: null, mew: true }));
+  setShared(CAUGHT, [1]);
+  setShared("pokedex.merged", []);
+  await call("merge", "herdr", { [GAME]: save([waiting(151), waiting(150)], { run: 0, week: null, mew: false }), [CAUGHT]: [144] });
+  expect(shared(GAME).wild.map((e) => e.id)).toEqual([151, 150]);
+  expect(shared(GAME).encounter.id).toBe(151);
+});
+
+test("a released Pokemon leaves the party and its projects; the whole party can't go", async () => {
+  setShared(GAME, { version: SAVE_VERSION, party: [4, 25], pokemon: { 4: 100, 25: 50 }, captures: { classic: { 4: 0, 25: 1 }, shiny: {} } });
+  setShared(CAUGHT, [4, 25]);
+  setShared(PARTNERS, { "p:0000000000000001": 4 });
+  expect((await call("release", 4)).ok).toBe(true);
+  expect(shared(CAUGHT)).toEqual([25]);
+  expect(shared(GAME)).toMatchObject({ party: [25], pokemon: { 4: 100, 25: 50 } });
+  expect(shared(PARTNERS)).toEqual({ "p:0000000000000001": 25 });
+  expect((await call("setLead", 25)).ok).toBe(true);
+  expect((await call("release", 25)).error).toContain("whole party");
+  expect(shared(CAUGHT)).toEqual([25]);
+});
+
+test("web pages are refused: a foreign Origin or Host reads and changes nothing", async () => {
+  const before = saveFile();
+  const post = (headers) => fetch(`${base}/call`, { method: "POST", headers, body: JSON.stringify({ action: "setOption", args: ["alert", "off"] }) });
+  for (const headers of [{ origin: "https://evil.example" }, { origin: "null" }, { origin: "http://localhost:3000" }, { host: "evil.example" }]) {
+    expect((await post(headers)).status).toBe(403);
+    for (const route of ["/state", "/events", "/version", "/ws"]) expect((await fetch(`${base}${route}`, { headers })).status).toBe(403);
+    expect((await fetch(`${base}/share`, { method: "POST", headers, body: "{}" })).status).toBe(403);
+  }
+  expect(saveFile()).toBe(before);
+  const opened = (origin) => new Promise((resolve) => {
+    const ws = new WebSocket(`${base.replace("http", "ws")}/ws`, { headers: { origin } });
+    ws.onmessage = () => { ws.close(); resolve(true); };
+    ws.onerror = () => resolve(false);
+  });
+  expect(await opened("https://evil.example")).toBe(false);
+  expect(await opened(base)).toBe(true); // a client that names the server itself
+  expect((await post({ host: `localhost:${server.port}` })).status).toBe(200);
+});
+
+test("notes from one call each have their own time, so an app that skips up to the last one shows them all", async () => {
+  const at = Date.now();
+  setShared(GAME, { version: SAVE_VERSION, party: [4], pokemon: { 4: 1020 }, lifetime: 990, tasks: 49, captures: { classic: { 4: 0 }, shiny: {} } });
+  setShared(CAUGHT, [4]);
+  await call("taskFinished", "/repo/notes", 4, 60000);
+  const times = notes().filter((n) => n.at >= at).map((n) => n.at);
+  expect(times.length).toBeGreaterThan(2); // Eevee, the evolution, the medal
+  expect(times).toEqual([...new Set(times)].sort((a, b) => a - b));
+});
+
+const damaged = () => fs.readdirSync(process.env.POKEDEX_STATE).filter((n) => n.includes(".damaged-"));
+test("a save damaged while the server runs is kept aside, and the last good one comes back", async () => {
+  setShared(GAME, { version: SAVE_VERSION, tasks: 77, captures: { classic: {}, shiny: {} } });
+  fs.writeFileSync(path.join(process.env.POKEDEX_STATE, "shared.json"), '{"pokedex.game":{"tasks":7');
+  expect((await call("setOption", "alert", "on")).ok).toBe(true);
+  expect(shared(GAME).tasks).toBe(77);
+  expect(damaged()).toHaveLength(1);
+  expect(notes().at(-1).title).toBe("Your Pokedex save was damaged");
+});
+
+test("a save damaged before the server starts is kept aside, not written over", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pokedex-damaged-"));
+  const text = '{"pokedex.game":{"lifetime":99999';
+  fs.writeFileSync(path.join(dir, "shared.json"), text);
+  const boot = `const { startServer } = await import(${JSON.stringify(path.resolve(import.meta.dir, "../src/server.js"))}); startServer({ port: 0, log() {} }).stop(); process.exit(0);`;
+  const run = Bun.spawnSync([process.execPath, "-e", boot], { env: { ...process.env, POKEDEX_STATE: dir }, stderr: "pipe" });
+  expect(run.exitCode).toBe(0);
+  const kept = fs.readdirSync(dir).find((n) => n.includes(".damaged-"));
+  expect(fs.readFileSync(path.join(dir, kept), "utf8")).toBe(text);
+  expect(JSON.parse(fs.readFileSync(path.join(dir, "shared.json"), "utf8"))[GAME].lifetime).toBe(0);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("a save replaced from outside (a restored backup) reaches the apps", async () => {
+  const ws = new WebSocket(`${base.replace("http", "ws")}/ws`);
+  const restored = new Promise((resolve) => { ws.onmessage = (e) => { if (JSON.parse(e.data).shared[GAME].tasks === 1234) resolve(true); }; });
+  await new Promise((resolve) => { ws.onopen = resolve; });
+  const file = path.join(process.env.POKEDEX_STATE, "shared.json");
+  fs.writeFileSync(`${file}.restore`, JSON.stringify({ [GAME]: { version: SAVE_VERSION, tasks: 1234, captures: { classic: {}, shiny: {} } } }));
+  fs.renameSync(`${file}.restore`, file);
+  expect(await Promise.race([restored, Bun.sleep(2000).then(() => false)])).toBe(true);
   ws.close();
 });

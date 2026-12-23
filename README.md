@@ -106,7 +106,7 @@ And on top of that:
 
 ## API
 
-Everything is plain HTTP and JSON on `127.0.0.1:7151`. Change the port with `POKEDEX_PORT`, or `"port"` in `config.json` in the state folder.
+Everything is plain HTTP and JSON on `127.0.0.1:7151`, for apps on this machine: a request a web page makes (a foreign `Origin` or `Host`) is refused with a 403. Change the port with `POKEDEX_PORT`, or `"port"` in `config.json` in the state folder.
 
 | Route | What it does |
 | --- | --- |
@@ -124,6 +124,8 @@ Everything is plain HTTP and JSON on `127.0.0.1:7151`. Change the port with `POK
 
 - **`view`** holds what the clock decides: `quests` (today's three and this week's one, with their progress), `streak` (the live streak, in active days), `week` (the active days among the last 7, what the apps show out of 5 while the streak is 0), and `rules` and `save`, the versions also served by `/version`. The state is sent again when the day turns, even when nothing was written. An app whose `RULES_VERSION` differs from the server's warns about it.
 - **`at`** is when an agent event happened, in milliseconds. An app that couldn't reach the server queues the report and sends it later with its own time, and the rules count it on that day. More than 3 days late and it no longer counts. Only `taskFinished`, `subTaskFinished`, `unblocked` and `result` take it.
+- **A late report never touches a newer day's quests.** Its own day's are over; it still counts for its day's stats, and for the weekly quest while that week lasts.
+- **`release(id)`** takes a species out of the Pokedex, the party and the projects it's the mascot of (never the whole party). Its XP and catch counts wait for the next catch.
 - **Reports are capped**, so a buggy or dishonest app can't inflate the game: a turn counts for at most 6 hours, and each kind for at most 30 to 60 reports a minute, counted by when they happened (a replayed queue isn't refused).
 - **Wild Pokemon** wait in the tall grass (`wild` in the save). `index` picks one, the oldest by default. A new one is news, never a popup: clients alert only when `shouldAlert()` allows it.
 - **`setOption`**: `alert` is `off`, `on` or `smart` (the default: only while no agent is busy); `hardMode` turns fainting on.
@@ -151,6 +153,7 @@ Your agents work in real repos, and some of them are probably your employer's. S
 - Every project key is a **keyed hash** (`p:` and 16 hex digits), made at the boundary (`src/keys.js`) with the key in `secret`.
 - The readable names (repo paths, Herdr space names, short labels) live beside the save in **`local.json`**. The apps get them with the state, so a card can still say `my-app` while the save only knows `p:3f9c…`.
 - An export, an import or a merge never carries `secret` or `local.json`. They are the two files never to copy anywhere shared. Losing `secret` only costs your projects their mascots: they get new keys.
+- A `shared.json` that can't be parsed is never written over: it's kept as `shared.json.damaged-<time>`, and the game goes on from the last good save the server read, else from a new one.
 - The X post and the share card show Pokemon, levels and totals. Never a project.
 
 ---
