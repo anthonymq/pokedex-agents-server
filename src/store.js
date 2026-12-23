@@ -35,19 +35,35 @@ if (!process.env.POKEDEX_STATE && !fs.existsSync(FILE) && fs.existsSync(LEGACY))
 
 let cache = null;
 let cacheStamp = "";
+// Only a missing file is an empty save. One that can't be read (permissions, too many open files) throws,
+// so nothing is written over it.
 function load() {
-  let stamp = "";
+  let stamp = "", text;
   try {
     const st = fs.statSync(FILE);
     stamp = `${st.mtimeMs}:${st.size}`;
-  } catch {
-    return {};
+    if (stamp === cacheStamp && cache) return cache;
+    text = fs.readFileSync(FILE, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return {};
+    throw error;
   }
-  if (stamp !== cacheStamp || !cache) {
-    cache = readJson(FILE, {});
-    cacheStamp = stamp;
-  }
+  let save = null;
+  try { save = JSON.parse(text); } catch {}
+  if (!save || typeof save !== "object" || Array.isArray(save)) return setAside();
+  cache = save;
+  cacheStamp = stamp;
   return cache;
+}
+// A save that isn't JSON (cut short, edited by hand) is kept beside the new one, never written over. The
+// game goes on from the last save this process read, else from a new one.
+function setAside() {
+  const kept = `${FILE}.damaged-${Date.now()}`;
+  fs.renameSync(FILE, kept);
+  console.error(`pokedex: ${FILE} is damaged; kept as ${kept}`);
+  if (cache) writeJson(FILE, cache);
+  notify({ title: "Your Pokedex save was damaged", body: `${cache ? "The last good one is back" : "A new game started"}. The damaged file is kept as ${path.basename(kept)}.`, level: "warning" });
+  return cache ?? {};
 }
 
 // Kept on this machine only, in local.json, never in the save: the readable names of projects (see
@@ -125,15 +141,20 @@ export function asCaller(who, fn) {
 export const notes = () => readJson(NOTES_FILE, []);
 export function notify(note) {
   const icon = note.icon ?? null;
+  const kept = notes().filter((n) => Date.now() - n.at < 86400000);
+  // One call can cause several notes in the same millisecond, and the apps skip those up to the last `at`
+  // they showed: each gets its own.
+  let at = Date.now();
+  while (kept.some((n) => n.at === at)) at++;
   const entry = {
-    at: Date.now(), title: note.title, body: note.body ?? "", level: note.level ?? "info",
+    at, title: note.title, body: note.body ?? "", level: note.level ?? "info",
     // `quiet`: small news (level-ups, items, quests) that clients list but don't pop up.
     id: Number(/(\d+)\.png$/.exec(icon ?? "")?.[1]) || null, encounter: !!note.action, quiet: !!note.quiet,
     icon, action: note.action ?? null, timeout: note.timeout ?? null, origin: caller.origin, session: caller.session,
     ...(pendingSound ? { sound: pendingSound } : {}),
   };
   pendingSound = null;
-  writeJson(NOTES_FILE, [...notes().filter((n) => Date.now() - n.at < 86400000), entry].slice(-30));
+  writeJson(NOTES_FILE, [...kept, entry].slice(-30));
   return "note";
 }
 

@@ -8,11 +8,12 @@
 //   POST /call     { action, args, origin, session, at? } -> { ok, value } | { ok: false, error }
 //                  `at`: when an agent event happened (ms), for one an app queued while this was down
 //   POST /share    { sprites? } -> { ok, text, url, card, copied }: a post for X, its card on the clipboard
+// Web pages can't use it: a request with a foreign Origin or Host is refused (403).
 // The rules (game.js) run here and nowhere else.
 import fs from "node:fs";
 import path from "node:path";
 import { STATE_DIR, writeJson, locked, shared, setShared, sharedFile, allShared, notes, asCaller } from "./store.js";
-import { game, throwBall, runAway, spawnWild, useItem, recordCatches, finishTask, finishSubTask, unblocked, migrateProject, checkBadges, migrateSave, digest, setOption, assignPartners, fixPartners, setPartner, chooseStarter, setParty, setLead, claimGift, result, markSeen, rerollQuest, quests, liveStreak, liveWeek, gymView, GAME, CAUGHT, PARTNERS, PROJECTS, SAVE_VERSION, RULES_VERSION } from "./game.js";
+import { game, throwBall, runAway, spawnWild, useItem, recordCatches, finishTask, finishSubTask, unblocked, migrateProject, checkBadges, migrateSave, upgradeSave, release, digest, setOption, assignPartners, fixPartners, setPartner, chooseStarter, setParty, setLead, claimGift, result, markSeen, rerollQuest, quests, liveStreak, liveWeek, gymView, GAME, CAUGHT, PARTNERS, PROJECTS, SAVE_VERSION, RULES_VERSION, LATE_DAYS } from "./game.js";
 import { mergeSaves } from "./merge.js";
 import { projectId as pid, hashOnly, hashSave } from "./keys.js";
 import { shareText, intentUrl, renderCard, spriteDir, copyImage } from "./share.js";
@@ -38,13 +39,13 @@ const queueIndex = (n) => (Number.isInteger(n) && n >= 0 ? n : 0);
 // more than MAX_LATE_MS ago no longer counts.
 const EVENTS = { taskFinished: 30, subTaskFinished: 60, unblocked: 30, result: 60 };
 export const MAX_TURN_MS = 6 * 3600000;
-export const MAX_LATE_MS = 3 * 86400000;
+export const MAX_LATE_MS = LATE_DAYS * 86400000;
 const reported = new Map(); // kind -> recent event times
 function eventTime(kind, at) {
   const now = Date.now();
   if (at === undefined || at === null) return now;
   if (!Number.isFinite(at)) throw new Error("at is a time in milliseconds");
-  if (now - at > MAX_LATE_MS) throw new Error(`a ${kind} report from more than 3 days ago no longer counts`);
+  if (now - at > MAX_LATE_MS) throw new Error(`a ${kind} report from more than ${LATE_DAYS} days ago no longer counts`);
   return Math.min(at, now);
 }
 function admit(kind, at) {
@@ -99,7 +100,7 @@ const ACTIONS = {
     if (process.env.POKEDEX_DEBUG !== "1") throw new Error("spawnWild is a debug action: start the server with POKEDEX_DEBUG=1");
     return spawnWild(id);
   },
-  release: (id) => setShared(CAUGHT, caught().filter((n) => n !== dexId(id))),
+  release: (id) => release(dexId(id)),
   setSort: (sort) => setShared("agents.sort", SORTS.includes(sort) ? sort : "priority"),
   // What an app sees its agents do (Herdr's pokedex-agents, Rex's daemon).
   // `branch`: the git branch the turn ran on, when the app knows it.
@@ -128,10 +129,10 @@ const ACTIONS = {
       return "nothing to merge";
     }
     if (fs.existsSync(sharedFile)) fs.copyFileSync(sharedFile, `${sharedFile}.bak-${Date.now()}`);
-    const mine = Object.fromEntries([GAME, CAUGHT, PARTNERS, PROJECTS].map((k) => [k, shared(k)]));
-    for (const [k, v] of Object.entries(mergeSaves(mine, theirs))) setShared(k, v);
-    setShared("pokedex.merged", [...done, id]);
     migrateSave();
+    const mine = Object.fromEntries([GAME, CAUGHT, PARTNERS, PROJECTS].map((k) => [k, shared(k)]));
+    for (const [k, v] of Object.entries(mergeSaves(mine, upgradeSave(theirs)))) setShared(k, v);
+    setShared("pokedex.merged", [...done, id]);
     hashSave();
     checkBadges();
     fixPartners();
@@ -160,6 +161,15 @@ const view = () => {
 };
 const snapshot = () => ({ shared: allShared(), notes: notes(), view: view() });
 
+// Whether a request comes from a web page that isn't this server's own. Browsers let any site send requests
+// to 127.0.0.1 and open WebSockets there, naming it in `Origin`, which the apps don't send. A `Host` that
+// isn't this machine is a site whose name was pointed at 127.0.0.1 to pass for the server.
+const LOCAL_HOST = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
+function foreign(req) {
+  const host = req.headers.get("host") ?? "", origin = req.headers.get("origin");
+  return !LOCAL_HOST.test(host) || (origin !== null && origin !== `http://${host}` && origin !== `ws://${host}`);
+}
+
 export function startServer({ port = DEFAULT_PORT, log = console.log } = {}) {
   const streams = new Set();
   const sockets = new Set();
@@ -177,26 +187,23 @@ export function startServer({ port = DEFAULT_PORT, log = console.log } = {}) {
     }, 30);
   };
   // The rules write shared.json and notes.json; either changing is news for every client.
-  const WATCHED = new Set(["shared.json", "notes.json", "local.json"]);
-  const watcher = fs.watch(STATE_DIR, (_ev, name) => { if (!name || WATCHED.has(name)) broadcast(); });
+  // By the start of the name: a file renamed over one of them (as writeJson does) is reported on Linux
+  // under the name it had before.
+  const WATCHED = /^(shared|notes|local)\.json/;
+  const watcher = fs.watch(STATE_DIR, (_ev, name) => { if (!name || WATCHED.test(name)) broadcast(); });
   const ping = setInterval(() => { for (const c of streams) send(c, ": ping\n\n"); }, 15000);
-  // A new day changes the quests and the streak with no save written: send the state again then.
-  let lastView = JSON.stringify(view());
-  const dayWatch = setInterval(() => {
-    const now = JSON.stringify(view());
-    if (now !== lastView) { lastView = now; broadcast(); }
-  }, 60000);
 
   const json = (value, status = 200) => Response.json(value, { status });
+  const local = (fn) => (req, srv) => (foreign(req) ? json({ ok: false, error: "only local apps may use this server" }, 403) : fn(req, srv));
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port,
     idleTimeout: 0, // event streams stay open
     routes: {
-      "/health": () => json({ ok: true, pid: process.pid }),
-      "/version": () => json({ rules: RULES_VERSION, save: SAVE_VERSION }),
-      "/state": () => json(snapshot()),
-      "/events": (req) => {
+      "/health": local(() => json({ ok: true, pid: process.pid })),
+      "/version": local(() => json({ rules: RULES_VERSION, save: SAVE_VERSION })),
+      "/state": local(() => json(snapshot())),
+      "/events": local((req) => {
         let ctl;
         const body = new ReadableStream({
           start(c) {
@@ -208,9 +215,9 @@ export function startServer({ port = DEFAULT_PORT, log = console.log } = {}) {
         });
         req.signal.addEventListener("abort", () => streams.delete(ctl));
         return new Response(body, { headers: { "content-type": "text/event-stream", "cache-control": "no-cache" } });
-      },
+      }),
       "/share": {
-        POST: async (req) => {
+        POST: local(async (req) => {
           const body = await req.json().catch(() => ({}));
           try {
             const g = game(), have = caught();
@@ -221,10 +228,10 @@ export function startServer({ port = DEFAULT_PORT, log = console.log } = {}) {
           } catch (error) {
             return json({ ok: false, error: error?.message ?? String(error) }, 500);
           }
-        },
+        }),
       },
       "/call": {
-        POST: async (req) => {
+        POST: local(async (req) => {
           let body;
           try { body = await req.json(); } catch { return json({ ok: false, error: "body must be JSON" }, 400); }
           const fn = ACTIONS[body?.action];
@@ -240,13 +247,13 @@ export function startServer({ port = DEFAULT_PORT, log = console.log } = {}) {
           } catch (error) {
             return json({ ok: false, error: error?.message ?? String(error) }, 400);
           }
-        },
+        }),
       },
     },
-    fetch: (req, srv) => {
+    fetch: local((req, srv) => {
       if (new URL(req.url).pathname === "/ws" && srv.upgrade(req)) return;
       return json({ ok: false, error: "not found" }, 404);
-    },
+    }),
     websocket: {
       open(ws) {
         sockets.add(ws);
@@ -261,6 +268,12 @@ export function startServer({ port = DEFAULT_PORT, log = console.log } = {}) {
   // is upgraded, its project keys hashed, and it gets the badges it has earned. This runs before any
   // request is handled: those wait for the event loop.
   locked(() => { migrateSave(); hashSave(); checkBadges(); fixPartners(); });
+  // A new day changes the quests and the streak with no save written: send the state again then.
+  let lastView = JSON.stringify(view());
+  const dayWatch = setInterval(() => {
+    const now = JSON.stringify(view());
+    if (now !== lastView) { lastView = now; broadcast(); }
+  }, 60000);
   writeJson(SERVER_FILE, { port: server.port, pid: process.pid });
   log(`pokedex server on http://127.0.0.1:${server.port}`);
   return {
